@@ -35,8 +35,18 @@ def short_dt(s):
 
 @bp.app_context_processor
 def inject():
+    running = nvd.is_running()
+    status = None
+    if g.get("user"):
+        if running and nvd.progress.get("phase"):
+            status = nvd.progress["phase"]
+            if nvd.progress.get("total"):
+                status += f": {nvd.progress['done']:,} / {nvd.progress['total']:,}".replace(",", ".")
+        elif nvd.full_mode() and not nvd.full_db_ready():
+            pct = _progress_pct()
+            status = "Descarga de la base de CVEs pendiente" + (f" ({pct} %)" if pct is not None else "")
     return {"csrf_token": _csrf_token, "TYPE_LABELS": TYPE_LABELS, "current_user": g.get("user"),
-            "sync_running": nvd.is_running()}
+            "sync_running": running, "sync_status": status}
 
 
 def _csrf_token():
@@ -108,16 +118,53 @@ def _parse_cpe_field(value):
 
 
 def _after_device_change(device_id):
-    """Recalcula al momento y, si el producto aún no se ha descargado, lanza su sincronización."""
+    """Comprueba el dispositivo contra las CVEs al momento y explica el resultado."""
     nvd.ensure_products()
     db = get_db()
     d = db.execute("SELECT * FROM devices WHERE id=?", (device_id,)).fetchone()
+    if d is None:
+        return
     matcher.recompute_device(device_id)
-    if d and d["cpe_vendor"]:
+    if not d["cpe_vendor"]:
+        flash("Sin producto CPE no se puede comprobar contra las CVEs. Asígnalo con el buscador.", "warn")
+        return
+    cpe = f"{d['cpe_vendor']}:{d['cpe_product']}"
+    if nvd.full_mode() and not nvd.full_db_ready():
+        pct = _progress_pct()
+        flash(f"La base completa de CVEs aún se está descargando{f' ({pct} %)' if pct is not None else ''}. "
+              "Este equipo se comprobará automáticamente al terminar.", "warn")
+        if not nvd.is_running():
+            nvd.sync_in_background(reason="descarga inicial")
+        return
+    if not nvd.full_mode():
         p = db.execute("SELECT * FROM products WHERE vendor=? AND product=?",
                        (d["cpe_vendor"].lower(), d["cpe_product"].lower())).fetchone()
-        if p and not p["last_sync"] and not nvd.is_running():
-            nvd.sync_in_background([p["id"]], reason=f"nuevo producto {p['vendor']}:{p['product']}")
+        if p and not p["last_sync"]:
+            nvd.sync_in_background([p["id"]], reason=f"nuevo producto {cpe}")
+            flash(f"Descargando las CVEs de {cpe} del NVD; el resultado aparecerá en unos minutos.", "ok")
+            return
+    known = matcher.known_cves(d["cpe_vendor"], d["cpe_product"])
+    if known == 0:
+        flash(f"No hay ninguna CVE registrada para «{cpe}». Puede que el equipo no tenga ninguna, "
+              "pero revisa que el producto CPE es el correcto (usa el buscador del formulario).", "warn")
+        return
+    if not d["version"]:
+        flash(f"Hay {known} CVE de {cpe} en la base, pero falta la versión instalada para saber cuáles le afectan.", "warn")
+        return
+    n = db.execute("SELECT COUNT(*) FROM findings WHERE device_id=? AND status='abierta'", (device_id,)).fetchone()[0]
+    if n:
+        flash(f"Comprobado contra {known} CVE de {cpe}: {n} afectan a la versión {d['version']}.", "warn")
+    else:
+        flash(f"Comprobado contra {known} CVE de {cpe}: ninguna afecta a la versión {d['version']}. ✅", "ok")
+
+
+def _progress_pct():
+    if nvd.progress.get("total"):
+        return int(100 * nvd.progress["done"] / nvd.progress["total"])
+    total = int(get_setting("full_db_total", "0") or 0)
+    if total:
+        return int(100 * int(get_setting("full_db_index", "0") or 0) / total)
+    return None
 
 
 SUMMARY_SQL = """
@@ -225,7 +272,8 @@ def dashboard():
     last = db.execute("SELECT * FROM sync_log ORDER BY id DESC LIMIT 1").fetchone()
     return render_template("dashboard.html", affected=affected, stats=stats, recent=recent, last=last,
                            clients=_clients(), client_id=client_id,
-                           has_key=bool(get_setting("nvd_api_key")))
+                           has_key=bool(get_setting("nvd_api_key")),
+                           db_downloading=nvd.full_mode() and not nvd.full_db_ready(), db_pct=_progress_pct())
 
 
 # ---------------------------------------------------------------- dispositivos
@@ -300,8 +348,8 @@ def device_new():
             cur = db.execute(f"INSERT INTO devices({','.join(cols)}) VALUES({','.join('?' * len(cols))})",
                              list(data.values()) + [now, now, now])
             db.commit()
-            _after_device_change(cur.lastrowid)
             flash("Dispositivo añadido.", "ok")
+            _after_device_change(cur.lastrowid)
             if request.form.get("again"):
                 return redirect(url_for("main.device_new", cliente=data["client_id"] or ""))
             return redirect(url_for("main.device_detail", device_id=cur.lastrowid))
@@ -326,8 +374,8 @@ def device_edit(device_id):
                 vals.append(now_iso())
             db.execute(f"UPDATE devices SET {sets} WHERE id=?", vals + [device_id])
             db.commit()
-            _after_device_change(device_id)
             flash("Cambios guardados.", "ok")
+            _after_device_change(device_id)
             return redirect(url_for("main.device_detail", device_id=device_id))
     return render_template("device_form.html", d=d, clients=_clients(), types=DEVICE_TYPES, presets=PRESETS)
 
@@ -644,21 +692,31 @@ def api_cpe():
     q = request.args.get("q", "").strip()
     if len(q) < 3:
         return jsonify([])
+    local = nvd.search_cpe_local(q)
     try:
-        return jsonify(nvd.search_cpe(q))
+        remote = nvd.search_cpe(q)
     except Exception as e:  # noqa: BLE001
-        return jsonify({"error": str(e)}), 502
+        if not local:
+            return jsonify({"error": str(e)}), 502
+        remote = []
+    seen = {(r["vendor"], r["product"]) for r in local}
+    return jsonify(local + [r for r in remote if (r["vendor"], r["product"]) not in seen])
 
 
 @bp.route("/api/estado")
 @login_required
 def api_status():
     last = get_db().execute("SELECT * FROM sync_log ORDER BY id DESC LIMIT 1").fetchone()
-    return jsonify({"running": nvd.is_running(), "last": dict(last) if last else None})
+    status = None
+    if nvd.progress.get("phase"):
+        status = nvd.progress["phase"]
+        if nvd.progress.get("total"):
+            status += f": {nvd.progress['done']:,} / {nvd.progress['total']:,}".replace(",", ".")
+    return jsonify({"running": nvd.is_running(), "status": status, "last": dict(last) if last else None})
 
 
 # ---------------------------------------------------------------- ajustes
-SETTING_KEYS = ["nvd_api_key", "sync_interval_hours", "smtp_host", "smtp_port", "smtp_security", "smtp_user",
+SETTING_KEYS = ["cve_mode", "nvd_api_key", "sync_interval_hours", "smtp_host", "smtp_port", "smtp_security", "smtp_user",
                 "smtp_password", "smtp_from", "email_to", "email_min_severity", "base_url"]
 
 
@@ -669,11 +727,15 @@ def settings():
     if request.method == "POST":
         action = request.form.get("action")
         if action == "save":
+            old_mode = nvd.full_mode()
             for k in SETTING_KEYS:
                 if k == "smtp_password" and not request.form.get(k):
                     continue  # no borrar la contraseña si el campo se deja vacío
                 set_setting(k, request.form.get(k, "").strip())
             flash("Ajustes guardados.", "ok")
+            if nvd.full_mode() and not old_mode and not nvd.full_db_ready():
+                nvd.sync_in_background(reason="descarga de la base completa")
+                flash("Empieza la descarga de la base completa de CVEs en segundo plano.", "ok")
         elif action == "test_email":
             try:
                 notify.send_email("[NetVuln] Prueba de correo", "<p>El envío de avisos funciona.</p>",
@@ -688,25 +750,61 @@ def settings():
                 nvd.sync_in_background(reason="manual")
                 flash("Sincronización iniciada en segundo plano.", "ok")
         elif action == "resync":
-            db.execute("UPDATE products SET last_sync=NULL")
-            db.commit()
-            nvd.sync_in_background(reason="descarga completa")
-            flash("Descarga completa iniciada.", "ok")
+            if nvd.is_running():
+                flash("Espera a que termine la sincronización en curso.", "warn")
+            else:
+                nvd.reset_full_db()
+                db.execute("UPDATE products SET last_sync=NULL")
+                db.commit()
+                nvd.sync_in_background(reason="descarga completa")
+                flash("Descarga completa iniciada.", "ok")
         return redirect(url_for("main.settings"))
     values = {k: get_setting(k, "") for k in SETTING_KEYS}
     products = db.execute(
-        """SELECT p.*, COUNT(DISTINCT pc.cve_id) n_cves,
+        """SELECT p.*, (SELECT COUNT(*) FROM cve_cpes x WHERE x.vendor=p.vendor AND x.product=p.product) n_cves,
                   (SELECT COUNT(*) FROM devices d WHERE lower(d.cpe_vendor)=p.vendor AND lower(d.cpe_product)=p.product) n_devices
-           FROM products p LEFT JOIN product_cves pc ON pc.product_id=p.id GROUP BY p.id ORDER BY p.vendor, p.product""").fetchall()
+           FROM products p ORDER BY p.vendor, p.product""").fetchall()
     logs = db.execute("SELECT * FROM sync_log ORDER BY id DESC LIMIT 15").fetchall()
-    return render_template("settings.html", v=values, products=products, logs=logs)
+    import os
+    from .db import DB_PATH
+    size = sum(os.path.getsize(DB_PATH + s) for s in ("", "-wal") if os.path.exists(DB_PATH + s))
+    db_info = {
+        "cves": db.execute("SELECT COUNT(*) FROM cves").fetchone()[0],
+        "kev": db.execute("SELECT COUNT(*) FROM kev").fetchone()[0],
+        "size_mb": round(size / 1048576, 1),
+        "ready": nvd.full_db_ready(), "full": nvd.full_mode(),
+        "updated": get_setting("cve_db_updated"), "pct": _progress_pct(),
+    }
+    return render_template("settings.html", v=values, products=products, logs=logs, db_info=db_info)
+
+
+@bp.route("/dispositivos/<int:device_id>/comprobar", methods=["POST"])
+@login_required
+def device_check(device_id):
+    """Comprueba ya el equipo con lo que hay en local y lanza una búsqueda de CVEs nuevas en el NVD."""
+    db = get_db()
+    d = db.execute("SELECT * FROM devices WHERE id=?", (device_id,)).fetchone() or abort(404)
+    _after_device_change(device_id)
+    if d["cpe_vendor"] and (not nvd.full_mode() or nvd.full_db_ready()):
+        if nvd.full_mode():
+            ids = None
+        else:
+            p = db.execute("SELECT id FROM products WHERE vendor=? AND product=?",
+                           (d["cpe_vendor"].lower(), d["cpe_product"].lower())).fetchone()
+            ids = [p["id"]] if p else None
+        if nvd.sync_in_background(ids, reason=f"comprobar {d['name']}"):
+            flash("Buscando además CVEs publicadas en las últimas horas en el NVD…", "ok")
+        else:
+            flash("Hay una sincronización en curso; se repetirá al terminar para incluir este equipo.", "ok")
+    return redirect(url_for("main.device_detail", device_id=device_id))
 
 
 @bp.route("/sincronizar", methods=["POST"])
 @login_required
 def sync_now():
     if nvd.is_running():
-        flash("Ya hay una sincronización en curso.", "warn")
+        nvd.sync_in_background()
+        flash("Ya hay una sincronización en curso; se repetirá al terminar.", "warn")
     else:
         nvd.sync_in_background(reason=f"manual ({g.user['username']})")
         flash("Sincronización iniciada. Tarda unos minutos; la página se actualizará sola.", "ok")

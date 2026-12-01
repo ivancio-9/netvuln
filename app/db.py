@@ -71,6 +71,13 @@ CREATE TABLE IF NOT EXISTS product_cves (
     cve_id TEXT NOT NULL REFERENCES cves(id) ON DELETE CASCADE,
     PRIMARY KEY (product_id, cve_id)
 );
+CREATE TABLE IF NOT EXISTS cve_cpes (
+    cve_id TEXT NOT NULL REFERENCES cves(id) ON DELETE CASCADE,
+    vendor TEXT NOT NULL,
+    product TEXT NOT NULL,
+    PRIMARY KEY (vendor, product, cve_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_cve_cpes_cve ON cve_cpes(cve_id);
 CREATE TABLE IF NOT EXISTS kev (
     cve_id TEXT PRIMARY KEY,
     date_added TEXT,
@@ -134,6 +141,15 @@ def init_db():
     conn = get_db()
     conn.executescript(SCHEMA)
     conn.commit()
+    # Migración: versiones anteriores no tenían el índice cve_cpes
+    has_cves = conn.execute("SELECT 1 FROM cves LIMIT 1").fetchone()
+    has_idx = conn.execute("SELECT 1 FROM cve_cpes LIMIT 1").fetchone()
+    if has_cves and not has_idx:
+        from .nvd import index_cpes
+        import json
+        for r in conn.execute("SELECT id, configurations FROM cves").fetchall():
+            index_cpes(conn, r["id"], json.loads(r["configurations"] or "[]"))
+        conn.commit()
 
 
 def get_setting(key, default=None):

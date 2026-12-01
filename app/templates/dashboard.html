@@ -22,6 +22,9 @@
   </div>
 </div>
 
+{% if db_downloading %}
+<div class="banner info"><span class="spin"></span>Descargando la base de datos completa de CVEs del NVD{% if db_pct is not none %} ({{ db_pct }} %){% endif %}. Sólo hace falta la primera vez; los resultados aparecerán al terminar.</div>
+{% endif %}
 {% if not has_key and current_user.is_admin %}
 <div class="banner info">Consejo: pide una <a href="https://nvd.nist.gov/developers/request-an-api-key" target="_blank">clave gratuita de la API del NVD</a> y ponla en <a href="{{ url_for('main.settings') }}">Ajustes</a>: las descargas serán unas 10 veces más rápidas.</div>
 {% endif %}

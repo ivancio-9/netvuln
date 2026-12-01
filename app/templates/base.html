@@ -23,7 +23,7 @@
     {% endif %}
   </nav>
   <div class="grow"></div>
-  {% if sync_running %}<div class="small" style="padding:10px;color:#93c5fd"><span class="spin"></span>Sincronizando CVEs…</div>{% endif %}
+  {% if sync_running or sync_status %}<div class="small" id="syncbox" style="padding:10px;color:#93c5fd">{% if sync_running %}<span class="spin"></span>{% endif %}<span id="synctxt">{{ sync_status or 'Sincronizando CVEs…' }}</span></div>{% endif %}
   <div class="me">
     <a href="{{ url_for('main.profile') }}" style="color:#c5cedb">{{ current_user.username }}</a> ·
     <form method="post" action="{{ url_for('main.logout') }}" class="inline">
@@ -43,8 +43,9 @@
 // Refresca la página cuando termina la sincronización
 const iv = setInterval(async () => {
   try { const r = await fetch("{{ url_for('main.api_status') }}"); const j = await r.json();
-        if (!j.running) { clearInterval(iv); location.reload(); } } catch (e) {}
-}, 8000);
+        if (!j.running) { clearInterval(iv); location.reload(); }
+        else if (j.status) { const t = document.getElementById('synctxt'); if (t) t.textContent = j.status; } } catch (e) {}
+}, 5000);
 </script>
 {% endif %}
 {% block scripts %}{% endblock %}

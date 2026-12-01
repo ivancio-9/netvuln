@@ -9,6 +9,10 @@
   </div>
   <div class="actions">
     {{ enter(d) }}
+    <form method="post" action="{{ url_for('main.device_check', device_id=d.id) }}" class="inline">
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+      <button class="btn" title="Vuelve a cruzarlo con las CVEs y busca publicaciones nuevas en el NVD">Comprobar CVEs ahora</button>
+    </form>
     <a class="btn" href="{{ url_for('main.device_edit', device_id=d.id) }}">Editar</a>
   </div>
 </div>

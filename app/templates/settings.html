@@ -5,7 +5,7 @@
   <div class="actions">
     <form method="post" class="inline"><input type="hidden" name="csrf" value="{{ csrf_token() }}">
       <button class="btn" name="action" value="sync" {{ 'disabled' if sync_running }}>Sincronizar ahora</button>
-      <button class="btn" name="action" value="resync" onclick="return confirm('Vuelve a descargar todas las CVEs de todos los productos. ¿Seguir?')" {{ 'disabled' if sync_running }}>Descarga completa</button>
+      <button class="btn" name="action" value="resync" onclick="return confirm('Vuelve a descargar toda la base de CVEs desde cero. ¿Seguir?')" {{ 'disabled' if sync_running }}>Volver a descargar todo</button>
     </form>
   </div>
 </div>
@@ -13,6 +13,12 @@
   <input type="hidden" name="csrf" value="{{ csrf_token() }}">
   <h2 style="margin-top:0">Fuente de CVEs (NVD)</h2>
   <div class="grid">
+    <div class="field"><label>Qué CVEs descargar</label>
+      <select name="cve_mode">
+        <option value="completa" {{ 'selected' if (v.cve_mode or 'completa')=='completa' }}>Base completa (recomendado)</option>
+        <option value="productos" {{ 'selected' if v.cve_mode=='productos' }}>Sólo productos del inventario</option>
+      </select>
+      <div class="hint">Completa: ~300.000 CVE, ocupa en torno a 1 GB y los equipos nuevos se comprueban al instante.</div></div>
     <div class="field"><label>Clave API del NVD</label><input name="nvd_api_key" value="{{ v.nvd_api_key }}" class="mono">
       <div class="hint">Gratis en <a href="https://nvd.nist.gov/developers/request-an-api-key" target="_blank">nvd.nist.gov</a>. Sin clave funciona, pero más lento.</div></div>
     <div class="field"><label>Buscar CVEs nuevas cada (horas)</label><input name="sync_interval_hours" type="number" min="1" value="{{ v.sync_interval_hours or 12 }}"></div>
@@ -40,9 +46,22 @@
   </div>
 </form>
 
+<h2>Base de datos de CVEs</h2>
+<div class="card">
+  <div class="stats" style="margin:0">
+    <div class="stat"><div class="n">{{ '{:,}'.format(db_info.cves).replace(',', '.') }}</div><div class="l">CVE en la base local</div></div>
+    <div class="stat kev"><div class="n">{{ '{:,}'.format(db_info.kev).replace(',', '.') }}</div><div class="l">CVE explotadas (KEV)</div></div>
+    <div class="stat"><div class="n">{{ db_info.size_mb }} MB</div><div class="l">Tamaño en disco</div></div>
+    <div class="stat"><div class="n" style="font-size:16px;padding-top:8px">
+      {% if not db_info.full %}Por producto{% elif db_info.ready %}Completa ✅{% else %}Descargando{% if db_info.pct is not none %} {{ db_info.pct }} %{% endif %}{% endif %}</div>
+      <div class="l">{% if db_info.updated %}Actualizada {{ db_info.updated|dt }} UTC{% else %}Estado{% endif %}</div></div>
+  </div>
+  {% if db_info.full and not db_info.ready %}<p class="small" style="margin:12px 0 0">La descarga inicial sigue en segundo plano y se reanuda sola si se reinicia el contenedor. Sin clave del NVD tarda unos 20–30 minutos; con clave, unos 5.</p>{% endif %}
+</div>
+
 <h2>Productos vigilados</h2>
 <div class="tbl"><table>
-  <tr><th>Producto CPE</th><th>Dispositivos</th><th>CVEs en caché</th><th>Última descarga</th><th>Error</th></tr>
+  <tr><th>Producto CPE</th><th>Dispositivos</th><th>CVEs conocidas</th><th>Última descarga</th><th>Error</th></tr>
   {% for p in products %}
   <tr><td class="mono">{{ p.vendor }}:{{ p.product }}</td><td>{{ p.n_devices }}</td><td>{{ p.n_cves }}</td>
     <td class="small">{{ (p.last_sync|dt ~ ' UTC') if p.last_sync else 'pendiente' }}</td><td class="small" style="color:var(--err)">{{ p.last_error or '' }}</td></tr>

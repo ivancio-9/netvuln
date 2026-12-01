@@ -8,7 +8,13 @@ Te dice qué equipo está afectado, con un botón para entrar a gestionarlo y ot
 
 - **Clientes y dispositivos**: nombre, tipo, fabricante, modelo, versión, IP/URL de gestión, ubicación, nº de serie.
 - **Alta manual o por CSV** (vale el CSV de Excel con «;»). Para los fabricantes habituales deduce solo el producto CPE.
-- **Cruce con CVEs**: descarga del NVD las CVEs de cada producto y compara tu versión con los rangos afectados
+- **Base completa de CVEs en local**: la primera vez descarga toda la base del NVD (~300.000 CVE, en torno a 1 GB;
+  unos 20–30 min sin clave, ~5 min con clave; si se corta, se reanuda sola). Después sólo baja lo nuevo o modificado.
+  Alternativa en Ajustes: descargar sólo las CVEs de los productos de tu inventario.
+- **Comprobación inmediata**: al añadir o editar un equipo se cruza al momento y te dice contra cuántas CVEs de ese
+  producto se ha comprobado y cuántas afectan a tu versión. Si el producto CPE no tiene ninguna CVE, te avisa por si está mal escrito.
+  El botón «Comprobar CVEs ahora» de cada equipo busca además publicaciones de las últimas horas en el NVD.
+- **Cruce de versiones**: compara tu versión con los rangos afectados
   (`7.2.0 ≤ v < 7.2.7`, versiones exactas, formatos tipo `15.2(4)M3` o `21.2R3-S2`…).
 - **KEV**: resalta las CVEs que CISA sabe que se están explotando.
 - **Al actualizar** un equipo, escribe la versión nueva: las CVEs que ya no aplican pasan a «resueltas» al momento.
@@ -38,7 +44,8 @@ Los datos (base SQLite) se guardan en el volumen `netvuln-data`. Para copias de 
 Es la clave del cruce: el nombre con el que el NVD identifica el sistema operativo/firmware, en formato `fabricante:producto`.
 Ejemplos: `fortinet:fortios`, `mikrotik:routeros`, `cisco:ios_xe`, `juniper:junos`, `paloaltonetworks:pan-os`.
 Para cámaras y equipos pequeños suele ser por familia de modelo (`hikvision:ds-2cd2x43g0_firmware`, `tp-link:archer_ax21_firmware`):
-usa el botón **Buscar en el diccionario del NVD** del formulario.
+usa el botón **Buscar** del formulario: primero muestra los productos que tienen CVEs en tu base local (etiqueta «con CVEs»)
+y después los del diccionario oficial del NVD.
 
 **CPE de hardware (opcional):** algunas CVEs dicen «el firmware X *cuando corre en* el modelo Y». Si rellenas el CPE de hardware,
 esas CVEs se confirman o descartan; si no, aparecen con la etiqueta **Revisar**.

@@ -82,7 +82,8 @@ async function buscar() {
     j.forEach(x => {
       const d = document.createElement('div');
       const tipo = {o: 'SO/firmware', h: 'hardware', a: 'aplicación'}[x.part] || x.part;
-      d.innerHTML = '<span class="mono"><b>' + x.vendor + ':' + x.product + '</b></span> <span class="badge b-outline">' + tipo + '</span><div class="small">' + (x.example || '') + '</div>';
+      const tag = x.local ? '<span class="badge b-ok">con CVEs</span>' : '<span class="badge b-outline">' + tipo + '</span>';
+      d.innerHTML = '<span class="mono"><b>' + x.vendor + ':' + x.product + '</b></span> ' + tag + '<div class="small">' + (x.example || '') + '</div>';
       d.onclick = () => { cpe.value = x.vendor + ':' + x.product; res.style.display = 'none'; };
       res.appendChild(d);
     });

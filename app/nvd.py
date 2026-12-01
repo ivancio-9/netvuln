@@ -1,4 +1,10 @@
-"""Descarga de CVEs desde la API 2.0 del NVD y del catálogo KEV de CISA."""
+"""Descarga de CVEs desde la API 2.0 del NVD y del catálogo KEV de CISA.
+
+Dos modos (Ajustes → «Qué CVEs descargar»):
+  * completa  (por defecto): se descarga TODA la base del NVD una vez (reanudable) y después
+    sólo los cambios. Al añadir un equipo, el cruce es inmediato y local.
+  * productos: sólo se descargan las CVEs de los productos que hay en el inventario.
+"""
 import json
 import logging
 import threading
@@ -8,21 +14,32 @@ from datetime import datetime, timedelta, timezone
 import requests
 
 from . import matcher, notify
-from .db import get_db, get_setting, now_iso
+from .db import get_db, get_setting, now_iso, set_setting
 
 log = logging.getLogger("netvuln.sync")
 
 NVD_CVES = "https://services.nvd.nist.gov/rest/json/cves/2.0"
 NVD_CPES = "https://services.nvd.nist.gov/rest/json/cpes/2.0"
 KEV_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
-UA = {"User-Agent": "NetVuln/1.0 (inventario de red autoalojado)"}
+UA = {"User-Agent": "NetVuln/1.1 (inventario de red autoalojado)"}
+PAGE = 2000
 
 _sync_lock = threading.Lock()
+_rerun = threading.Event()
 _last_request = [0.0]
+progress = {"phase": "", "done": 0, "total": 0}
 
 
 class SyncError(Exception):
     pass
+
+
+def full_mode():
+    return (get_setting("cve_mode", "completa") or "completa") == "completa"
+
+
+def full_db_ready():
+    return bool(get_setting("full_db_completed"))
 
 
 def _headers():
@@ -36,22 +53,26 @@ def _headers():
 def _nvd_get(url, params):
     """GET al NVD respetando el límite de peticiones (6 s sin clave, ~0,7 s con clave)."""
     delay = 0.7 if get_setting("nvd_api_key") else 6.5
-    for attempt in range(6):
+    for attempt in range(8):
         wait = _last_request[0] + delay - time.time()
         if wait > 0:
             time.sleep(wait)
         _last_request[0] = time.time()
         try:
-            r = requests.get(url, params=params, headers=_headers(), timeout=60)
+            r = requests.get(url, params=params, headers=_headers(), timeout=180)
         except requests.RequestException as e:
             log.warning("NVD error de red: %s", e)
             time.sleep(10 * (attempt + 1))
             continue
         if r.status_code == 200:
-            return r.json()
-        if r.status_code == 404 and "virtualMatchString" in params:
-            # El NVD responde 404 cuando no hay resultados para algunos filtros
-            return {"totalResults": 0, "vulnerabilities": []}
+            try:
+                return r.json()
+            except ValueError:
+                log.warning("NVD respuesta truncada, reintento")
+                time.sleep(10 * (attempt + 1))
+                continue
+        if r.status_code == 404 and ("virtualMatchString" in params or "keywordSearch" in params):
+            return {"totalResults": 0, "vulnerabilities": [], "products": []}
         msg = r.headers.get("message", "")
         log.warning("NVD HTTP %s %s", r.status_code, msg)
         if r.status_code in (403, 429, 500, 502, 503, 504):
@@ -63,6 +84,10 @@ def _nvd_get(url, params):
 
 def _iso(dt):
     return dt.strftime("%Y-%m-%dT%H:%M:%S.000+00:00")
+
+
+def _parse(ts):
+    return datetime.strptime(ts, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
 
 
 def _extract_metrics(cve):
@@ -81,12 +106,50 @@ def _extract_metrics(cve):
     return None, None, None
 
 
+_KEEP = ("vulnerable", "criteria", "versionStartIncluding", "versionStartExcluding",
+         "versionEndIncluding", "versionEndExcluding")
+
+
+def _compact(configurations):
+    """Quita los campos que no usamos para que la base completa ocupe menos."""
+    out = []
+    for conf in configurations or []:
+        nodes = []
+        for n in conf.get("nodes", []):
+            nodes.append({"operator": n.get("operator", "OR"), "negate": n.get("negate", False),
+                          "cpeMatch": [{k: cm[k] for k in _KEEP if k in cm} for cm in n.get("cpeMatch", [])]})
+        c = {"nodes": nodes}
+        if conf.get("operator"):
+            c["operator"] = conf["operator"]
+        out.append(c)
+    return out
+
+
+def index_cpes(db, cve_id, configurations):
+    """Índice fabricante:producto → CVE (sólo entradas marcadas como vulnerables)."""
+    db.execute("DELETE FROM cve_cpes WHERE cve_id=?", (cve_id,))
+    seen = set()
+    for conf in configurations or []:
+        for n in conf.get("nodes", []):
+            for cm in n.get("cpeMatch", []):
+                if cm.get("vulnerable"):
+                    p = matcher.parse_cpe(cm.get("criteria", ""))
+                    seen.add((p["vendor"], p["product"]))
+    db.executemany("INSERT OR IGNORE INTO cve_cpes(cve_id, vendor, product) VALUES(?,?,?)",
+                   [(cve_id, v, p) for v, p in seen])
+
+
 def store_cve(cve):
     db = get_db()
+    if cve.get("vulnStatus") == "Rejected":
+        db.execute("UPDATE cves SET vuln_status='Rejected' WHERE id=?", (cve["id"],))
+        db.execute("DELETE FROM cve_cpes WHERE cve_id=?", (cve["id"],))
+        return
     desc = next((d["value"] for d in cve.get("descriptions", []) if d.get("lang") == "es"), None) or \
         next((d["value"] for d in cve.get("descriptions", []) if d.get("lang") == "en"), "")
     score, sev, vector = _extract_metrics(cve)
-    refs = [r.get("url") for r in cve.get("references", [])][:40]
+    refs = [r.get("url") for r in cve.get("references", [])][:15]
+    confs = _compact(cve.get("configurations", []))
     db.execute(
         """INSERT INTO cves(id, published, last_modified, vuln_status, description, cvss, severity, vector, refs, configurations)
            VALUES(?,?,?,?,?,?,?,?,?,?)
@@ -95,40 +158,85 @@ def store_cve(cve):
              severity=excluded.severity, vector=excluded.vector, refs=excluded.refs,
              configurations=excluded.configurations""",
         (cve["id"], cve.get("published"), cve.get("lastModified"), cve.get("vulnStatus"), desc,
-         score, (sev or "").upper() or None, vector, json.dumps(refs), json.dumps(cve.get("configurations", []))),
+         score, (sev or "").upper() or None, vector, json.dumps(refs), json.dumps(confs, separators=(",", ":"))),
     )
+    index_cpes(db, cve["id"], confs)
 
 
-def sync_product(product):
-    """Descarga (completa o incremental) las CVEs de un producto CPE. Devuelve los IDs tocados."""
+def _fetch_pages(params, phase, start=0, on_page=None):
+    """Recorre todas las páginas de una consulta. Devuelve los IDs descargados."""
     db = get_db()
-    part = product["part"] or "*"
-    params = {"virtualMatchString": f"cpe:2.3:{part}:{product['vendor']}:{product['product']}",
-              "resultsPerPage": 2000}
-    now = datetime.now(timezone.utc)
-    incremental = False
-    if product["last_sync"]:
-        last = datetime.strptime(product["last_sync"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
-        if now - last < timedelta(days=119):
-            params["lastModStartDate"] = _iso(last - timedelta(hours=1))
-            params["lastModEndDate"] = _iso(now)
-            incremental = True
     touched = set()
-    start = 0
+    params = dict(params, resultsPerPage=PAGE)
     while True:
         params["startIndex"] = start
         data = _nvd_get(NVD_CVES, params)
         vulns = data.get("vulnerabilities", [])
         for v in vulns:
-            cve = v["cve"]
-            store_cve(cve)
-            db.execute("INSERT OR IGNORE INTO product_cves(product_id, cve_id) VALUES(?,?)",
-                       (product["id"], cve["id"]))
-            touched.add(cve["id"])
+            store_cve(v["cve"])
+            touched.add(v["cve"]["id"])
         db.commit()
+        total = data.get("totalResults", 0)
         start += len(vulns)
-        if not vulns or start >= data.get("totalResults", 0):
-            break
+        progress.update(phase=phase, done=start, total=total)
+        if on_page:
+            on_page(start, total)
+        if not vulns or start >= total:
+            return touched
+
+
+# ---------------------------------------------------------------- modo base completa
+def full_download():
+    """Descarga toda la base del NVD. Reanudable: si se corta, sigue por donde iba."""
+    if not get_setting("full_db_started"):
+        set_setting("full_db_started", now_iso())
+    start = int(get_setting("full_db_index", "0") or 0)
+
+    def save(idx, total):
+        set_setting("full_db_index", str(idx))
+        set_setting("full_db_total", str(total))
+
+    _fetch_pages({}, "Descargando base completa de CVEs", start=start, on_page=save)
+    # Lo modificado durante la descarga se recoge con una pasada incremental desde el inicio
+    set_setting("cve_db_updated", get_setting("full_db_started"))
+    set_setting("full_db_completed", now_iso())
+    incremental_update()
+
+
+def incremental_update():
+    """Descarga las CVEs creadas o modificadas desde la última actualización (tramos de 119 días)."""
+    since = get_setting("cve_db_updated")
+    now = datetime.now(timezone.utc)
+    cur = _parse(since) - timedelta(minutes=30) if since else now - timedelta(days=1)
+    touched = set()
+    while cur < now:
+        end = min(cur + timedelta(days=119), now)
+        touched |= _fetch_pages({"lastModStartDate": _iso(cur), "lastModEndDate": _iso(end)},
+                                "Buscando CVEs nuevas o modificadas")
+        cur = end
+    set_setting("cve_db_updated", now.strftime("%Y-%m-%dT%H:%M:%SZ"))
+    return touched
+
+
+def reset_full_db():
+    for k in ("full_db_started", "full_db_index", "full_db_total", "full_db_completed", "cve_db_updated"):
+        set_setting(k, "")
+
+
+# ---------------------------------------------------------------- modo por producto
+def sync_product(product):
+    """Descarga (completa o incremental) las CVEs de un producto CPE. Devuelve los IDs tocados."""
+    db = get_db()
+    params = {"virtualMatchString": f"cpe:2.3:*:{product['vendor']}:{product['product']}"}
+    now = datetime.now(timezone.utc)
+    incremental = False
+    if product["last_sync"] and now - _parse(product["last_sync"]) < timedelta(days=119):
+        params["lastModStartDate"] = _iso(_parse(product["last_sync"]) - timedelta(hours=1))
+        params["lastModEndDate"] = _iso(now)
+        incremental = True
+    touched = _fetch_pages(params, f"Descargando CVEs de {product['vendor']}:{product['product']}")
+    for cid in touched:
+        db.execute("INSERT OR IGNORE INTO product_cves(product_id, cve_id) VALUES(?,?)", (product["id"], cid))
     db.execute("UPDATE products SET last_sync=?, last_error=NULL WHERE id=?", (now_iso(), product["id"]))
     db.commit()
     return touched, incremental
@@ -148,37 +256,45 @@ def sync_kev():
 
 
 def ensure_products():
-    """Crea un producto por cada vendor:product usado en el inventario."""
+    """Crea un producto por cada fabricante:producto del inventario.
+
+    Con la base completa ya descargada, los productos nuevos quedan listos al momento.
+    """
     db = get_db()
+    ready = get_setting("cve_db_updated") if (full_mode() and full_db_ready()) else None
     for d in db.execute(
             "SELECT DISTINCT lower(cpe_vendor) v, lower(cpe_product) p FROM devices WHERE cpe_vendor!='' AND cpe_product!=''"):
-        db.execute("INSERT OR IGNORE INTO products(part, vendor, product) VALUES('*', ?, ?)", (d["v"], d["p"]))
+        db.execute("INSERT OR IGNORE INTO products(part, vendor, product, last_sync) VALUES('*', ?, ?, ?)",
+                   (d["v"], d["p"], ready))
+    if ready:
+        db.execute("UPDATE products SET last_sync=?, last_error=NULL WHERE last_sync IS NULL", (ready,))
     db.commit()
 
 
-def run_sync(only_product_ids=None, reason="programada"):
-    """Sincronización completa. Devuelve un resumen en texto."""
-    if not _sync_lock.acquire(blocking=False):
-        return "Ya hay una sincronización en curso"
+def _sync_once(only_product_ids, msgs, errors):
     db = get_db()
-    log_id = db.execute("INSERT INTO sync_log(started, status, message) VALUES(?, 'en curso', ?)",
-                        (now_iso(), reason)).lastrowid
-    db.commit()
-    msgs, errors = [], []
+    ensure_products()
     try:
-        ensure_products()
-        try:
-            n = sync_kev()
-            msgs.append(f"KEV: {n} CVE explotadas")
-        except Exception as e:  # noqa: BLE001
-            errors.append(f"KEV: {e}")
-        q = "SELECT * FROM products"
-        products = db.execute(q).fetchall()
+        msgs.append(f"KEV: {sync_kev()} CVE explotadas")
+    except Exception as e:  # noqa: BLE001
+        errors.append(f"KEV: {e}")
+    notify_cves = set()
+    if full_mode():
+        if not full_db_ready():
+            full_download()
+            total = db.execute("SELECT COUNT(*) FROM cves").fetchone()[0]
+            msgs.append(f"base completa descargada: {total} CVE")
+        else:
+            touched = incremental_update()
+            notify_cves |= touched
+            msgs.append(f"{len(touched)} CVE nuevas o modificadas")
+        db.execute("UPDATE products SET last_sync=?, last_error=NULL", (get_setting("cve_db_updated"),))
+        db.commit()
+    else:
+        products = db.execute("SELECT * FROM products").fetchall()
         if only_product_ids:
             products = [p for p in products if p["id"] in only_product_ids]
-        notify_cves = set()
         for p in products:
-            # Sólo se sincronizan productos con algún dispositivo
             used = db.execute("SELECT 1 FROM devices WHERE lower(cpe_vendor)=? AND lower(cpe_product)=? LIMIT 1",
                               (p["vendor"], p["product"])).fetchone()
             if not used:
@@ -192,37 +308,58 @@ def run_sync(only_product_ids=None, reason="programada"):
                 db.execute("UPDATE products SET last_error=? WHERE id=?", (str(e)[:500], p["id"]))
                 db.commit()
                 errors.append(f"{p['vendor']}:{p['product']}: {e}")
-        new = matcher.recompute_all(notify_cves)
-        msgs.append(f"{new} hallazgos nuevos")
-        try:
-            sent = notify.send_pending()
-            if sent:
-                msgs.append(f"email enviado ({sent} hallazgos)")
-        except Exception as e:  # noqa: BLE001
-            errors.append(f"Email: {e}")
-        status = "ok" if not errors else "con errores"
-        summary = " · ".join(msgs + errors)
-        db.execute("UPDATE sync_log SET finished=?, status=?, message=? WHERE id=?",
-                   (now_iso(), status, f"[{reason}] {summary}", log_id))
-        db.commit()
-        if not only_product_ids:
-            from .db import set_setting
-            set_setting("last_full_sync", now_iso())
-        return summary
+    progress.update(phase="Cruzando con el inventario", done=0, total=0)
+    msgs.append(f"{matcher.recompute_all(notify_cves)} hallazgos nuevos")
+    try:
+        sent = notify.send_pending()
+        if sent:
+            msgs.append(f"email enviado ({sent} hallazgos)")
     except Exception as e:  # noqa: BLE001
-        log.exception("Fallo en la sincronización")
-        db.execute("UPDATE sync_log SET finished=?, status='error', message=? WHERE id=?",
-                   (now_iso(), f"[{reason}] {e}", log_id))
-        db.commit()
-        return f"Error: {e}"
+        errors.append(f"Email: {e}")
+
+
+def run_sync(only_product_ids=None, reason="programada"):
+    """Sincronización. Devuelve un resumen en texto."""
+    if not _sync_lock.acquire(blocking=False):
+        _rerun.set()  # se repetirá al terminar la actual
+        return "Ya hay una sincronización en curso; se repetirá al terminar"
+    db = get_db()
+    try:
+        summary = ""
+        while True:
+            _rerun.clear()
+            log_id = db.execute("INSERT INTO sync_log(started, status, message) VALUES(?, 'en curso', ?)",
+                                (now_iso(), reason)).lastrowid
+            db.commit()
+            msgs, errors = [], []
+            try:
+                _sync_once(only_product_ids, msgs, errors)
+                status = "ok" if not errors else "con errores"
+                summary = " · ".join(msgs + errors)
+            except Exception as e:  # noqa: BLE001
+                log.exception("Fallo en la sincronización")
+                status, summary = "error", f"Error: {e}" + (" (se reanudará en la próxima)" if full_mode() else "")
+            db.execute("UPDATE sync_log SET finished=?, status=?, message=? WHERE id=?",
+                       (now_iso(), status, f"[{reason}] {summary}", log_id))
+            db.commit()
+            if status != "error" and not only_product_ids:
+                set_setting("last_full_sync", now_iso())
+            if not _rerun.is_set():
+                break
+            only_product_ids, reason = None, "repetida (cambios durante la anterior)"
+        return summary
     finally:
+        progress.update(phase="", done=0, total=0)
         _sync_lock.release()
 
 
 def sync_in_background(only_product_ids=None, reason="manual"):
-    t = threading.Thread(target=run_sync, kwargs={"only_product_ids": only_product_ids, "reason": reason},
-                         daemon=True)
-    t.start()
+    if is_running():
+        _rerun.set()
+        return False
+    threading.Thread(target=run_sync, kwargs={"only_product_ids": only_product_ids, "reason": reason},
+                     daemon=True).start()
+    return True
 
 
 def is_running():
@@ -230,21 +367,33 @@ def is_running():
 
 
 def scheduler_loop():
-    """Hilo en segundo plano: lanza la sincronización cada N horas."""
+    """Hilo en segundo plano: lanza la sincronización cada N horas (y completa la descarga inicial)."""
     time.sleep(20)
     while True:
         try:
             hours = float(get_setting("sync_interval_hours", "12") or 12)
             last = get_setting("last_full_sync")
-            due = True
-            if last:
-                last_dt = datetime.strptime(last, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
-                due = datetime.now(timezone.utc) - last_dt >= timedelta(hours=hours)
+            due = not last or datetime.now(timezone.utc) - _parse(last) >= timedelta(hours=hours)
+            if full_mode() and not full_db_ready():
+                due = True  # descarga inicial pendiente o interrumpida
             if due:
                 log.info("Sincronización programada: %s", run_sync(reason="programada"))
         except Exception:  # noqa: BLE001
             log.exception("Error en el planificador")
         time.sleep(600)
+
+
+def search_cpe_local(query, limit=30):
+    """Busca fabricante:producto en las CVEs ya descargadas (instantáneo)."""
+    terms = [t for t in query.lower().replace(":", " ").split() if t]
+    if not terms:
+        return []
+    cond = " AND ".join(["(vendor || ':' || product) LIKE ?"] * len(terms))
+    rows = get_db().execute(
+        f"SELECT vendor, product, COUNT(*) n FROM cve_cpes WHERE {cond} GROUP BY vendor, product "
+        f"ORDER BY n DESC LIMIT ?", [f"%{t}%" for t in terms] + [limit]).fetchall()
+    return [{"part": "", "vendor": r["vendor"], "product": r["product"], "example": f"{r['n']} CVE en la base local",
+             "local": True} for r in rows]
 
 
 def search_cpe(query, limit=40):
@@ -256,7 +405,7 @@ def search_cpe(query, limit=40):
         if cpe.get("deprecated"):
             continue
         c = matcher.parse_cpe(cpe.get("cpeName", ""))
-        key = (c["part"], c["vendor"], c["product"])
+        key = (c["vendor"], c["product"])
         if key not in seen:
             title = next((t["title"] for t in cpe.get("titles", []) if t.get("lang") == "en"), "")
             seen[key] = {"part": c["part"], "vendor": c["vendor"], "product": c["product"], "example": title}

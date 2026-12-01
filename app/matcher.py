@@ -97,10 +97,8 @@ def _device_matches(device):
     if not (device["cpe_vendor"] and device["cpe_product"] and device["version"]):
         return {}
     rows = db.execute(
-        """SELECT c.id, c.configurations FROM cves c
-           JOIN product_cves pc ON pc.cve_id = c.id
-           JOIN products p ON p.id = pc.product_id
-           WHERE p.vendor = ? AND p.product = ? AND (c.vuln_status IS NULL OR c.vuln_status != 'Rejected')""",
+        """SELECT c.id, c.configurations FROM cve_cpes x JOIN cves c ON c.id = x.cve_id
+           WHERE x.vendor = ? AND x.product = ? AND (c.vuln_status IS NULL OR c.vuln_status != 'Rejected')""",
         (device["cpe_vendor"].lower(), device["cpe_product"].lower()),
     ).fetchall()
     result = {}
@@ -151,6 +149,12 @@ def recompute_device(device_id, notify_cves=None):
                 "UPDATE findings SET status='resuelta', resolved_at=? WHERE id=?", (now, f["id"]))
     db.commit()
     return new_count
+
+
+def known_cves(vendor, product):
+    """Cuántas CVEs hay en la base local para un fabricante:producto."""
+    return get_db().execute("SELECT COUNT(*) FROM cve_cpes WHERE vendor=? AND product=?",
+                            ((vendor or "").lower(), (product or "").lower())).fetchone()[0]
 
 
 def recompute_all(notify_cves=None):

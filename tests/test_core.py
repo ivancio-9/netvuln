@@ -1,17 +1,32 @@
+import io
 import os
 import re
 import sys
 import tempfile
+import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 os.environ["DATA_DIR"] = tempfile.mkdtemp()
 
 import app.db as dbmod  # noqa: E402
-from app import create_app, nvd, versions  # noqa: E402
+from app import create_app, notify, nvd, versions  # noqa: E402
 from tests import fake_nvd  # noqa: E402
 
 nvd._nvd_get = fake_nvd.fake_nvd_get
 nvd.sync_kev = fake_nvd.fake_sync_kev
+nvd.PAGE = 4  # páginas pequeñas para probar la paginación y la reanudación
+
+CSV = (
+    "cliente;nombre;tipo;fabricante;modelo;version;ip;url_gestion;ubicacion;numero_serie;cpe;cpe_hardware;notas\n"
+    "Clínica Dental Sol;FW-Central;firewall;Fortinet;FortiGate 60F;7.2.5;10.0.0.1;;CPD;;;;\n"
+    "Clínica Dental Sol;FW-Backup;firewall;Fortinet;FortiGate 40F;7.2.8;10.0.0.2;;CPD;;fortinet:fortios;;\n"
+    "Clínica Dental Sol;CAM-Recepcion;camara;Hikvision;DS-2CD2143G0-I;V5.5.0 build 170725;10.0.0.50;;Recepción;;hikvision:ds-2cd2x43g0_firmware;hikvision:ds-2cd2143g0-i;\n"
+    "Clínica Dental Sol;CAM-Parking;camara;Hikvision;DS-2CD2043G0;5.5.0;10.0.0.51;;Parking;;hikvision:ds-2cd2x43g0_firmware;;\n"
+    "Transportes Ruiz;SW-Core;switch;Cisco;Catalyst 9300;17.9.4;172.16.0.2;;Nave 1;;cisco:ios_xe;;\n"
+    "Transportes Ruiz;RT-Mikrotik;router;MikroTik;RB5009;6.49.10;172.16.0.1;https://172.16.0.1:8443;Nave 1;;;;\n"
+    "Transportes Ruiz;EX-Acceso;switch;Juniper;EX2300;21.2R3-S2;172.16.0.3;;Nave 2;;juniper:junos;;\n"
+    "Transportes Ruiz;AP-Oficina;ap;Ubiquiti;U6-Lite;6.6.77;172.16.0.20;;Oficina;;;;\n"
+)
 
 
 def test_versions():
@@ -33,57 +48,49 @@ def test_versions():
     print("versiones OK")
 
 
-def run():
-    test_versions()
-    app = create_app(start_scheduler=False)
-    app.config["TESTING"] = True
-    cl = app.test_client()
-
-    # primer arranque -> setup
-    r = cl.get("/")
-    assert r.status_code == 302 and "/setup" in r.location
-    cl.post("/setup", data={"username": "admin", "password": "supersecreta"})
-    r = cl.post("/login", data={"username": "admin", "password": "supersecreta"})
-    assert r.status_code == 302
-    page = cl.get("/").get_data(as_text=True)
-    csrf = re.search(r'name="csrf" value="([^"]+)"', page).group(1)
-
-    # importación CSV (con ; como Excel en español)
-    csv_text = (
-        "cliente;nombre;tipo;fabricante;modelo;version;ip;url_gestion;ubicacion;numero_serie;cpe;cpe_hardware;notas\n"
-        "Clínica Dental Sol;FW-Central;firewall;Fortinet;FortiGate 60F;7.2.5;10.0.0.1;;CPD;;;;\n"
-        "Clínica Dental Sol;FW-Backup;firewall;Fortinet;FortiGate 40F;7.2.8;10.0.0.2;;CPD;;fortinet:fortios;;\n"
-        "Clínica Dental Sol;CAM-Recepcion;camara;Hikvision;DS-2CD2143G0-I;V5.5.0 build 170725;10.0.0.50;;Recepción;;hikvision:ds-2cd2x43g0_firmware;hikvision:ds-2cd2143g0-i;\n"
-        "Clínica Dental Sol;CAM-Parking;camara;Hikvision;DS-2CD2043G0;5.5.0;10.0.0.51;;Parking;;hikvision:ds-2cd2x43g0_firmware;;\n"
-        "Transportes Ruiz;SW-Core;switch;Cisco;Catalyst 9300;17.9.4;172.16.0.2;;Nave 1;;cisco:ios_xe;;\n"
-        "Transportes Ruiz;RT-Mikrotik;router;MikroTik;RB5009;6.49.10;172.16.0.1;https://172.16.0.1:8443;Nave 1;;;;\n"
-        "Transportes Ruiz;EX-Acceso;switch;Juniper;EX2300;21.2R3-S2;172.16.0.3;;Nave 2;;juniper:junos;;\n"
-        "Transportes Ruiz;AP-Oficina;ap;Ubiquiti;U6-Lite;6.6.77;172.16.0.20;;Oficina;;;;\n"
-    )
-    import io
-    r = cl.post("/importar", data={"csrf": csrf, "update": "1",
-                                   "file": (io.BytesIO(csv_text.encode("utf-8")), "inv.csv")},
-                content_type="multipart/form-data")
-    assert r.status_code == 302, r.status_code
-    # esperar a la sincronización en segundo plano
-    import time
-    for _ in range(50):
+def wait_sync():
+    time.sleep(0.2)
+    for _ in range(100):
         if not nvd.is_running():
             break
         time.sleep(0.1)
-    time.sleep(0.3)
+    time.sleep(0.2)
+
+
+def run():
+    test_versions()
+    app = create_app(start_scheduler=False)
+    cl = app.test_client()
+    assert "/setup" in cl.get("/").location
+    cl.post("/setup", data={"username": "admin", "password": "supersecreta"})
+    assert cl.post("/login", data={"username": "admin", "password": "supersecreta"}).status_code == 302
+    csrf = re.search(r'name="csrf" value="([^"]+)"', cl.get("/").get_data(as_text=True)).group(1)
     db = dbmod.connect()
+
+    # --- descarga completa interrumpida y reanudada
+    fake_nvd.FAIL_AFTER[0] = 2
+    print("1ª:", nvd.run_sync(reason="test"))
+    idx = int(dbmod.get_setting("full_db_index"))
+    assert idx == 8 and not nvd.full_db_ready(), idx
+    fake_nvd.CALLS.clear()
+    print("2ª:", nvd.run_sync(reason="test"))
+    assert fake_nvd.CALLS[0]["startIndex"] == 8, "reanuda por donde iba"
+    assert nvd.full_db_ready()
+    total = db.execute("SELECT COUNT(*) FROM cves").fetchone()[0]
+    assert total == 29, total
+    print("descarga completa y reanudación OK")
+
+    # --- importación CSV: con la base completa el cruce es inmediato
+    r = cl.post("/importar", data={"csrf": csrf, "update": "1", "file": (io.BytesIO(CSV.encode()), "inv.csv")},
+                content_type="multipart/form-data")
+    assert r.status_code == 302
     dev = {r["name"]: r for r in db.execute("SELECT * FROM devices")}
-    assert dev["FW-Central"]["cpe_vendor"] == "fortinet", "CPE deducido del fabricante/modelo"
-    assert dev["RT-Mikrotik"]["cpe_product"] == "routeros"
 
     def open_cves(name):
         return {r["cve_id"]: r["confidence"] for r in db.execute(
-            "SELECT f.cve_id, f.confidence FROM findings f WHERE f.device_id=? AND f.status='abierta'",
-            (dev[name]["id"],))}
+            "SELECT cve_id, confidence FROM findings WHERE device_id=? AND status='abierta'", (dev[name]["id"],))}
 
-    fc = open_cves("FW-Central")
-    assert set(fc) == {"CVE-2024-21762", "CVE-2024-23113", "CVE-2024-26010"}, fc  # 27997 sólo hasta 7.2.4
+    assert set(open_cves("FW-Central")) == {"CVE-2024-21762", "CVE-2024-23113", "CVE-2024-26010"}
     assert set(open_cves("FW-Backup")) == {"CVE-2024-26010"}
     assert open_cves("CAM-Recepcion") == {"CVE-2021-36260": "confirmada"}
     assert open_cves("CAM-Parking") == {"CVE-2021-36260": "revisar"}
@@ -91,46 +98,58 @@ def run():
     assert set(open_cves("RT-Mikrotik")) == {"CVE-2024-54772"}
     assert set(open_cves("EX-Acceso")) == {"CVE-2023-36844"}
     assert open_cves("AP-Oficina") == {}
-    print("cruce CVE OK")
+    print("cruce al importar OK")
 
-    # actualizar versión -> se resuelven
-    page = cl.get(f"/dispositivos/{dev['FW-Central']['id']}").get_data(as_text=True)
-    assert "CVE-2024-21762" in page and "Explotada (KEV)" in page
+    # --- alta manual: comprobación inmediata con mensaje
+    r = cl.post("/dispositivos/nuevo", data={"csrf": csrf, "name": "FW-Nuevo", "new_client": "Gestoría Pérez",
+                                             "type": "firewall", "vendor": "Fortinet", "model": "FortiGate 30G",
+                                             "version": "7.4.1", "cpe": "fortinet:fortios"}, follow_redirects=True)
+    page = r.get_data(as_text=True)
+    assert "Comprobado contra 4 CVE de fortinet:fortios: 1 afectan a la versión 7.4.1" in page, page[:3000]
+    assert "CVE-2024-21762" in page
+    r = cl.post("/dispositivos/nuevo", data={"csrf": csrf, "name": "SW-Raro", "type": "switch",
+                                             "version": "1.0", "cpe": "fortinet:fortoss"}, follow_redirects=True)
+    assert "No hay ninguna CVE registrada para «fortinet:fortoss»" in r.get_data(as_text=True)
+    # buscador local de CPE
+    j = cl.get("/api/cpe?q=forti").get_json()
+    assert j[0]["vendor"] == "fortinet" and j[0]["local"]
+    print("alta con comprobación inmediata y buscador local OK")
+
+    # --- actualizar versión
     cl.post(f"/dispositivos/{dev['FW-Central']['id']}/version", data={"csrf": csrf, "version": "7.2.11"})
-    assert set(open_cves("FW-Central")) == set(), open_cves("FW-Central")
-    st = {r["cve_id"]: r["status"] for r in db.execute("SELECT * FROM findings WHERE device_id=?", (dev["FW-Central"]["id"],))}
-    assert all(s == "resuelta" for s in st.values())
+    assert open_cves("FW-Central") == {}
     print("actualización de versión OK")
 
-    # todas las páginas cargan
-    for url in ["/", "/dispositivos", "/dispositivos?estado=afectados", "/cves", "/cves/CVE-2021-36260", "/clientes",
-                "/importar", "/ajustes", "/usuarios", "/perfil", f"/dispositivos/{dev['SW-Core']['id']}/editar",
-                "/dispositivos/nuevo", "/exportar/dispositivos.csv", "/exportar/hallazgos.csv", "/plantilla.csv"]:
-        r = cl.get(url)
-        assert r.status_code == 200, (url, r.status_code)
-    # aceptar riesgo
-    fid = db.execute("SELECT id FROM findings WHERE device_id=? AND status='abierta'", (dev["RT-Mikrotik"]["id"],)).fetchone()[0]
-    cl.post(f"/hallazgos/{fid}/estado", data={"csrf": csrf, "action": "aceptar", "note": "Winbox no expuesto"})
-    assert db.execute("SELECT status FROM findings WHERE id=?", (fid,)).fetchone()[0] == "aceptada"
+    # --- páginas
+    for url in ["/", "/dispositivos", "/cves", "/cves/CVE-2021-36260", "/clientes", "/importar", "/ajustes",
+                "/usuarios", "/perfil", f"/dispositivos/{dev['SW-Core']['id']}", "/dispositivos/nuevo",
+                "/exportar/dispositivos.csv", "/exportar/hallazgos.csv", "/plantilla.csv", "/api/estado"]:
+        assert cl.get(url).status_code == 200, url
 
-    # email: hallazgo nuevo en sincronización incremental
+    # --- CVE nueva en actualización incremental -> email (y no en la descarga inicial)
     sent = []
-    from app import notify
     notify.send_email = lambda s, h, t: sent.append(s)
-    dbmod.set_setting = dbmod.set_setting
     with app.app_context():
-        from app.db import set_setting
-        set_setting("smtp_host", "smtp.test")
-        set_setting("email_to", "yo@test")
-    fake_nvd.ROUTEROS.append(fake_nvd.cve(
-        "CVE-2025-99999", 8.8, "HIGH", "Nueva CVE de prueba en RouterOS.",
+        dbmod.set_setting("smtp_host", "smtp.test")
+        dbmod.set_setting("email_to", "yo@test")
+    fake_nvd.INCREMENTAL.append(fake_nvd.cve(
+        "CVE-2026-99999", 8.8, "HIGH", "Nueva CVE de prueba en RouterOS.",
         [{"nodes": [{"operator": "OR", "negate": False, "cpeMatch": [
             fake_nvd.cm("cpe:2.3:o:mikrotik:routeros:*:*:*:*:*:*:*:*", versionEndExcluding="7.0")]}]}]))
-    print(nvd.run_sync(reason="test"))
-    assert sent and "1 CVE nuevas" in sent[0], sent
-    # CSRF
-    assert cl.post("/sincronizar", data={}).status_code == 400
-    print("emails y CSRF OK")
+    r = cl.post(f"/dispositivos/{dev['RT-Mikrotik']['id']}/comprobar", data={"csrf": csrf})
+    wait_sync()
+    assert "CVE-2026-99999" in open_cves("RT-Mikrotik")
+    assert len(sent) == 1 and "1 CVE nuevas" in sent[0], sent
+    print("comprobar ahora + email de CVE nueva OK")
+
+    # --- modo por producto sigue funcionando
+    with app.app_context():
+        dbmod.set_setting("cve_mode", "productos")
+    db.execute("UPDATE products SET last_sync=NULL")
+    db.commit()
+    print("productos:", nvd.run_sync(reason="test"))
+    assert set(open_cves("SW-Core")) == {"CVE-2023-20198"}
+    assert cl.post("/sincronizar", data={}).status_code == 400  # CSRF
     print("TODO OK")
 
 

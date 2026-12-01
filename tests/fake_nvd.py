@@ -94,11 +94,32 @@ BY_PRODUCT = {
 KEV = {"CVE-2024-21762", "CVE-2023-27997", "CVE-2023-20198", "CVE-2021-36260", "CVE-2023-36844"}
 
 
+FILLER = [cve(f"CVE-2020-{10000 + i}", 5.0, "MEDIUM", "Otra CVE sin relacion.",
+              [{"nodes": [{"operator": "OR", "negate": False, "cpeMatch": [
+                  cm(f"cpe:2.3:a:otro:producto{i % 7}:*:*:*:*:*:*:*:*", versionEndExcluding="2.0")]}]}])
+          for i in range(20)]
+INCREMENTAL = []        # CVEs "publicadas" después de la descarga inicial
+FAIL_AFTER = [None]     # simula un corte de la descarga tras N peticiones
+CALLS = []
+
+
 def fake_nvd_get(url, params):
-    vm = params.get("virtualMatchString", "")
-    key = ":".join(vm.split(":")[3:5])
-    items = BY_PRODUCT.get(key, [])
-    return {"totalResults": len(items), "vulnerabilities": items}
+    CALLS.append(dict(params))
+    if FAIL_AFTER[0] is not None:
+        FAIL_AFTER[0] -= 1
+        if FAIL_AFTER[0] < 0:
+            FAIL_AFTER[0] = None
+            raise RuntimeError("corte de red simulado")
+    if "virtualMatchString" in params:
+        key = ":".join(params["virtualMatchString"].split(":")[3:5])
+        items = BY_PRODUCT.get(key, []) + [c for c in INCREMENTAL
+                                           if key in str(c["cve"]["configurations"])]
+    elif "lastModStartDate" in params:
+        items = list(INCREMENTAL)
+    else:
+        items = [c for lst in BY_PRODUCT.values() for c in lst] + FILLER
+    start, n = params.get("startIndex", 0), params.get("resultsPerPage", 2000)
+    return {"totalResults": len(items), "vulnerabilities": items[start:start + n]}
 
 
 def fake_sync_kev():
