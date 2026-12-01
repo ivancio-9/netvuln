@@ -2,11 +2,64 @@
 {% block title %}Mi cuenta{% endblock %}
 {% block content %}
 <h1>Mi cuenta</h1>
-<p class="sub">{{ current_user.username }} · {{ 'Administrador' if current_user.is_admin else ('Técnico' if current_user.can_edit else 'Solo lectura') }}</p>
-<form method="post" class="card" style="max-width:420px">
-  <input type="hidden" name="csrf" value="{{ csrf_token() }}">
-  <div class="field"><label>Contraseña actual</label><input name="current" type="password" required></div>
-  <div class="field" style="margin-top:10px"><label>Nueva contraseña</label><input name="new" type="password" required minlength="8" autocomplete="new-password"></div>
+<p class="sub">{{ current_user.username }} · {{ 'Administrador' if current_user.is_admin else ('Técnico' if current_user.can_edit else 'Solo lectura') }}
+  {% if my_clients %} · Clientes: {{ my_clients|map(attribute='name')|join(', ') }}{% endif %}
+  {% if current_user.last_login %}<br><span class="small">Último acceso: {{ current_user.last_login|dt }} UTC desde {{ current_user.last_login_ip }}</span>{% endif %}</p>
+
+<div class="cols" style="grid-template-columns:minmax(300px,420px) 1fr">
+<form method="post" class="card">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="action" value="password">
+  <b>Cambiar contraseña</b>
+  <div class="field" style="margin-top:10px"><label>Contraseña actual</label><input name="current" type="password" required autocomplete="current-password"></div>
+  <div class="field" style="margin-top:10px"><label>Nueva contraseña ({{ min_password }}+ caracteres)</label><input name="new" type="password" required minlength="{{ min_password }}" autocomplete="new-password"></div>
   <button class="btn primary" style="margin-top:14px">Cambiar contraseña</button>
+  <p class="small">Al cambiarla se cierran tus sesiones en otros dispositivos.</p>
 </form>
+
+<div class="card" id="2fa">
+  <b>Verificación en dos pasos (2FA)</b>
+  {% if codes %}
+    <div class="banner" style="margin-top:10px"><b>Guarda estos códigos de recuperación ahora</b> (por ejemplo en Bitwarden). Cada uno sirve una sola vez
+      para entrar si pierdes el móvil, y no se volverán a mostrar.</div>
+    <div class="mono" data-select-all style="display:grid;grid-template-columns:repeat(2,max-content);gap:6px 28px;font-size:16px;padding:10px;background:#f6f8fb;border-radius:8px;width:max-content">
+      {% for c in codes %}<span>{{ c }}</span>{% endfor %}</div>
+    <p><a class="btn" href="{{ url_for('main.profile') }}">Ya los he guardado</a></p>
+  {% elif current_user.totp_enabled %}
+    <p><span class="badge b-ok">Activada</span>{% if current_user.totp_required %} <span class="badge b-outline">exigida por el administrador</span>{% endif %}
+      · Te quedan <b>{{ codes_left }}</b> códigos de recuperación.</p>
+    <details><summary>Generar códigos de recuperación nuevos</summary>
+      <form method="post" style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap">
+        <input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="action" value="2fa_codes">
+        <input name="code" placeholder="Código de la app" inputmode="numeric" autocomplete="one-time-code" class="mono" required>
+        <button class="btn">Generar</button></form></details>
+    {% if not current_user.totp_required %}
+    <details style="margin-top:8px"><summary>Desactivar</summary>
+      <form method="post" style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap">
+        <input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="action" value="2fa_disable">
+        <input name="password" type="password" placeholder="Tu contraseña" required autocomplete="current-password">
+        <input name="code" placeholder="Código de la app" inputmode="numeric" autocomplete="one-time-code" class="mono" required>
+        <button class="btn danger">Desactivar 2FA</button></form></details>
+    {% endif %}
+  {% elif qr %}
+    <ol class="small" style="padding-left:18px;line-height:1.6">
+      <li>Abre tu app de autenticación (Google Authenticator, Microsoft Authenticator, Bitwarden, Aegis…) y añade una cuenta escaneando el código QR.</li>
+      <li>Escribe el código de 6 cifras que te muestra para confirmar.</li>
+    </ol>
+    <img src="{{ qr }}" alt="Código QR para la app de autenticación" width="200" height="200" style="display:block;margin:6px 0">
+    <p class="small">¿No puedes escanearlo? Clave manual: <span class="mono" data-select-all>{{ setup_secret }}</span></p>
+    <form method="post" style="display:flex;gap:6px;flex-wrap:wrap">
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="action" value="2fa_confirm">
+      <input name="code" placeholder="123456" inputmode="numeric" autocomplete="one-time-code" class="mono" required autofocus style="font-size:18px;width:140px">
+      <button class="btn primary">Activar</button>
+    </form>
+    <form method="post" style="margin-top:8px"><input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="action" value="2fa_cancel">
+      <button class="btn sm">Cancelar</button></form>
+  {% else %}
+    <p class="small">Además de la contraseña, al entrar se pedirá un código de 6 cifras de una app del móvil. Protege tu cuenta aunque alguien averigüe la contraseña.</p>
+    {% if current_user.totp_required %}<div class="banner">El administrador exige activarla para usar NetVuln.</div>{% endif %}
+    <form method="post"><input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="action" value="2fa_start">
+      <button class="btn primary">Activar verificación en dos pasos</button></form>
+  {% endif %}
+</div>
+</div>
 {% endblock %}

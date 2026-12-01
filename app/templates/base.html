@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{% block title %}NetVuln{% endblock %} · NetVuln</title>
-<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=3">
 </head>
-<body>
+<body data-sync-running="{{ 1 if sync_running else 0 }}" data-status-url="{{ url_for('main.api_status') if current_user else '' }}">
 {% if current_user %}
 <aside class="side">
   <div class="brand">Net<span>Vuln</span></div>
@@ -38,16 +38,8 @@
   {% endfor %}
   {% block content %}{% endblock %}
 </main>
-{% if sync_running %}
-<script>
-// Refresca la página cuando termina la sincronización
-const iv = setInterval(async () => {
-  try { const r = await fetch("{{ url_for('main.api_status') }}"); const j = await r.json();
-        if (!j.running) { clearInterval(iv); location.reload(); }
-        else if (j.status) { const t = document.getElementById('synctxt'); if (t) t.textContent = j.status; } } catch (e) {}
-}, 5000);
-</script>
-{% endif %}
+
+<script src="{{ url_for('static', filename='app.js') }}?v=3"></script>
 {% block scripts %}{% endblock %}
 </body>
 </html>

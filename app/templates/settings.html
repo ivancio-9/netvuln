@@ -5,13 +5,25 @@
   <div class="actions">
     <form method="post" class="inline"><input type="hidden" name="csrf" value="{{ csrf_token() }}">
       <button class="btn" name="action" value="sync" {{ 'disabled' if sync_running }}>Sincronizar ahora</button>
-      <button class="btn" name="action" value="resync" onclick="return confirm('Vuelve a descargar toda la base de CVEs desde cero. ¿Seguir?')" {{ 'disabled' if sync_running }}>Volver a descargar todo</button>
+      <button class="btn" name="action" value="resync" data-confirm="Vuelve a descargar toda la base de CVEs desde cero. ¿Seguir?" {{ 'disabled' if sync_running }}>Volver a descargar todo</button>
     </form>
   </div>
 </div>
 <form method="post" class="card">
   <input type="hidden" name="csrf" value="{{ csrf_token() }}">
-  <h2 style="margin-top:0">Fuente de CVEs (NVD)</h2>
+  <h2 style="margin-top:0">Seguridad y acceso</h2>
+  <div class="grid">
+    <div class="field"><label>Cómo se publica NetVuln</label>
+      <select name="proxy_mode">
+        {% for k, l in [('none','Sólo en mi red (acceso directo)'),('cloudflare','A través de Cloudflare Tunnel'),('proxy','Detrás de un proxy inverso propio')] %}
+        <option value="{{ k }}" {{ 'selected' if (v.proxy_mode or 'none')==k }}>{{ l }}</option>{% endfor %}
+      </select>
+      <div class="hint">Sirve para ver la IP real de quien entra (bloqueo de ataques) y activar las protecciones de HTTPS.</div></div>
+    <div class="field"><label>Cerrar sesión tras (horas sin actividad)</label>
+      <input name="session_idle_hours" type="number" min="0.25" max="24" step="0.25" value="{{ v.session_idle_hours or 8 }}">
+      <div class="hint">Además, toda sesión caduca a las 24 horas.</div></div>
+  </div>
+  <h2>Fuente de CVEs (NVD)</h2>
   <div class="grid">
     <div class="field"><label>Qué CVEs descargar</label>
       <select name="cve_mode">

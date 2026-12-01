@@ -5,8 +5,9 @@
   <div class="card">
     <h1>Net<span style="color:var(--accent)">Vuln</span></h1>
     <form method="post">
-      <div class="field"><label>Usuario</label><input name="username" autofocus required></div>
-      <div class="field" style="margin-top:10px"><label>Contraseña</label><input name="password" type="password" required></div>
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+      <div class="field"><label>Usuario</label><input name="username" autofocus required autocomplete="username"></div>
+      <div class="field" style="margin-top:10px"><label>Contraseña</label><input name="password" type="password" required autocomplete="current-password"></div>
       <button class="btn primary" style="width:100%;margin-top:16px">Entrar</button>
     </form>
   </div>

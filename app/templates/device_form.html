@@ -39,7 +39,7 @@
     </div>
     <div class="field">
       <label>Buscar en el diccionario del NVD</label>
-      <div style="display:flex;gap:6px"><input id="cpeq" placeholder="p.ej. hikvision DS-2CD2143"><button type="button" class="btn" id="cpebtn">Buscar</button></div>
+      <div style="display:flex;gap:6px"><input id="cpeq" placeholder="p.ej. hikvision DS-2CD2143"><button type="button" class="btn" id="cpebtn" data-url="{{ url_for('main.api_cpe') }}">Buscar</button></div>
       <div class="cpe-results" id="cperes"></div>
     </div>
   </div>
@@ -59,37 +59,8 @@
   </div>
 </form>
 {% if d.id %}
-<form method="post" action="{{ url_for('main.device_delete', device_id=d.id) }}" onsubmit="return confirm('¿Eliminar {{ d.name }} y su historial?')">
+<form method="post" action="{{ url_for('main.device_delete', device_id=d.id) }}" data-confirm="¿Eliminar {{ d.name }} y su historial?">
   <input type="hidden" name="csrf" value="{{ csrf_token() }}"><button class="btn danger">Eliminar dispositivo</button>
 </form>
 {% endif %}
-{% endblock %}
-{% block scripts %}
-<script>
-const cpe = document.getElementById('cpe');
-document.getElementById('preset').addEventListener('change', e => { if (e.target.value) cpe.value = e.target.value; });
-const q = document.getElementById('cpeq'), res = document.getElementById('cperes');
-q.value = [document.getElementById('vendor').value, document.getElementById('model').value].join(' ').trim();
-async function buscar() {
-  if (q.value.trim().length < 3) return;
-  res.style.display = 'block'; res.innerHTML = '<div class="small"><span class="spin"></span>Buscando en el NVD…</div>';
-  try {
-    const r = await fetch('{{ url_for("main.api_cpe") }}?q=' + encodeURIComponent(q.value));
-    const j = await r.json();
-    if (j.error) { res.innerHTML = '<div class="small">Error: ' + j.error + '</div>'; return; }
-    if (!j.length) { res.innerHTML = '<div class="small">Sin resultados. Prueba con menos palabras (p.ej. sólo el fabricante y la serie).</div>'; return; }
-    res.innerHTML = '';
-    j.forEach(x => {
-      const d = document.createElement('div');
-      const tipo = {o: 'SO/firmware', h: 'hardware', a: 'aplicación'}[x.part] || x.part;
-      const tag = x.local ? '<span class="badge b-ok">con CVEs</span>' : '<span class="badge b-outline">' + tipo + '</span>';
-      d.innerHTML = '<span class="mono"><b>' + x.vendor + ':' + x.product + '</b></span> ' + tag + '<div class="small">' + (x.example || '') + '</div>';
-      d.onclick = () => { cpe.value = x.vendor + ':' + x.product; res.style.display = 'none'; };
-      res.appendChild(d);
-    });
-  } catch (e) { res.innerHTML = '<div class="small">No se pudo consultar el NVD.</div>'; }
-}
-document.getElementById('cpebtn').addEventListener('click', buscar);
-q.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); buscar(); } });
-</script>
 {% endblock %}

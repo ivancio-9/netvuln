@@ -40,7 +40,7 @@
           <div style="display:flex;gap:6px;flex-wrap:wrap">
             <button class="btn sm primary">Guardar</button>
             {% if c.emails %}<button class="btn sm" name="test" value="1">Enviar prueba</button>{% endif %}
-            <button class="btn sm danger" name="delete" value="1" onclick="return confirm('¿Eliminar el cliente? Sus dispositivos se conservan sin cliente.')">Eliminar</button>
+            <button class="btn sm danger" name="delete" value="1" data-confirm="¿Eliminar el cliente? Sus dispositivos se conservan sin cliente.">Eliminar</button>
           </div>
         </form>
       </details>

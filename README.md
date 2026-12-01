@@ -42,7 +42,31 @@ Te dice qué equipo está afectado, con un botón para entrar a gestionarlo y ot
 
 Los datos (base SQLite) se guardan en el volumen `netvuln-data`. Para copias de seguridad basta con copiar `/data/netvuln.db`.
 
-> Si la publicas fuera de tu red, ponla detrás de un proxy inverso con HTTPS (Nginx Proxy Manager, Traefik…) o accede por VPN.
+## Seguridad
+
+- Contraseñas con *scrypt*, mínimo 10 caracteres; al cambiarla se cierran las demás sesiones.
+- **Límite de intentos**: 5 fallos del mismo usuario desde la misma IP (o 20 desde cualquier IP, o 30 de una IP
+  contra cualquier usuario) bloquean 15 minutos. Se aplica también al código 2FA.
+- **Verificación en dos pasos (TOTP)** opcional para cada usuario desde *Mi cuenta*, con 10 códigos de recuperación.
+  El administrador puede **exigirla** a quien quiera (*Usuarios → Editar → Exigir 2FA*) y restablecerla si alguien pierde el móvil.
+- Sesión: caduca tras 8 horas sin actividad (configurable) y siempre a las 24 horas. Cookie `HttpOnly`, `SameSite=Lax`
+  y `Secure` cuando se entra por HTTPS.
+- Cabeceras de seguridad y política CSP estricta (sólo se ejecuta el JavaScript propio de la app), protección CSRF
+  en todos los formularios y permisos por cliente en todas las vistas y exportaciones.
+
+## Publicar en internet con Cloudflare Tunnel
+
+Usa `docker-compose.cloudflare.yml` en lugar de `docker-compose.yml`. No hace falta abrir puertos en el router.
+
+1. En Cloudflare Zero Trust: **Networks → Tunnels → Create a tunnel → Cloudflared**, ponle un nombre y copia el *token*.
+2. En Portainer, crea el stack con `docker-compose.cloudflare.yml` y añade la variable de entorno `TUNNEL_TOKEN` con el token.
+3. En el túnel, añade una ruta pública (*Public hostname*): `netvuln.tudominio.com` → tipo **HTTP** → URL **`netvuln:8080`**.
+4. En NetVuln, **Ajustes → Seguridad y acceso → «A través de Cloudflare Tunnel»** y pon la URL pública en «URL pública de NetVuln».
+5. Recomendado: activa el 2FA en tu cuenta de administrador y exígelo a los usuarios de clientes.
+
+Con esa opción NetVuln usa la IP real del visitante (cabecera `CF-Connecting-IP`) para el límite de intentos y marca la
+cookie como segura. No hace falta Cloudflare Access: el inicio de sesión lo gestiona NetVuln.
+**No publiques además el puerto 8090 en el router**: ese acceso directo es sólo para tu red local.
 
 ## El campo «Producto CPE»
 

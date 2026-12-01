@@ -6,8 +6,9 @@
     <h1>Bienvenido a Net<span style="color:var(--accent)">Vuln</span></h1>
     <p class="small">Crea la cuenta de administrador.</p>
     <form method="post">
-      <div class="field"><label>Usuario</label><input name="username" autofocus required minlength="3"></div>
-      <div class="field" style="margin-top:10px"><label>Contraseña (8+ caracteres)</label><input name="password" type="password" required minlength="8"></div>
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+      <div class="field"><label>Usuario</label><input name="username" autofocus required minlength="3" autocomplete="username"></div>
+      <div class="field" style="margin-top:10px"><label>Contraseña ({{ min_password }}+ caracteres)</label><input name="password" type="password" required minlength="{{ min_password }}" autocomplete="new-password"></div>
       <button class="btn primary" style="width:100%;margin-top:16px">Crear administrador</button>
     </form>
   </div>

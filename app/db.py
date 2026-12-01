@@ -105,6 +105,15 @@ CREATE TABLE IF NOT EXISTS findings (
     notified INTEGER NOT NULL DEFAULT 1,
     UNIQUE(device_id, cve_id)
 );
+CREATE TABLE IF NOT EXISTS login_attempts (
+    id INTEGER PRIMARY KEY,
+    ts REAL NOT NULL,
+    ip TEXT,
+    username TEXT,
+    ok INTEGER NOT NULL,
+    kind TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_login_attempts ON login_attempts(ts, username, ip);
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT
@@ -156,6 +165,15 @@ def init_db():
         conn.execute("""INSERT OR IGNORE INTO user_clients(user_id, client_id)
                         SELECT u.id, c.id FROM users u, clients c WHERE u.is_admin=0""")
         conn.commit()
+    # Migración: 2FA, control de sesiones y último acceso
+    ucols = {r["name"] for r in conn.execute("PRAGMA table_info(users)")}
+    for col, ddl in (("totp_secret", "TEXT"), ("totp_enabled", "INTEGER NOT NULL DEFAULT 0"),
+                     ("totp_required", "INTEGER NOT NULL DEFAULT 0"), ("totp_last_step", "INTEGER"),
+                     ("recovery_codes", "TEXT"), ("session_gen", "INTEGER NOT NULL DEFAULT 0"),
+                     ("last_login", "TEXT"), ("last_login_ip", "TEXT")):
+        if col not in ucols:
+            conn.execute(f"ALTER TABLE users ADD COLUMN {col} {ddl}")
+    conn.commit()
     # Migración: columna de destinatarios por cliente
     cols = {r["name"] for r in conn.execute("PRAGMA table_info(clients)")}
     if "emails" not in cols:

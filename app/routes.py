@@ -1,14 +1,17 @@
 import csv
+import hmac
 import io
 import json
+import math
 import secrets
+import time
 from functools import wraps
 
 from flask import (Blueprint, Response, abort, flash, g, jsonify, redirect, render_template, request,
                    session, url_for)
 from werkzeug.security import check_password_hash, generate_password_hash
 
-from . import matcher, notify, nvd
+from . import matcher, notify, nvd, security
 from .db import get_db, get_setting, now_iso, set_setting
 from .presets import DEVICE_TYPES, PRESETS, TYPE_LABELS, guess
 
@@ -55,15 +58,48 @@ def _csrf_token():
     return session["csrf"]
 
 
+MIN_PASSWORD = 10
+FORCED_2FA_ALLOWED = ("main.profile", "main.logout", "main.api_status", "static")
+
+
 @bp.before_app_request
 def load_user():
     g.user = None
+    g.client_ip = security.client_ip()
+    if request.endpoint == "static":
+        return None
     uid = session.get("uid")
     if uid:
-        g.user = get_db().execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
-    if request.method == "POST" and request.endpoint not in ("main.login", "main.setup"):
-        if request.form.get("csrf") != session.get("csrf"):
+        u = get_db().execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
+        now = time.time()
+        idle = float(get_setting("session_idle_hours", "8") or 8) * 3600
+        if u is None or session.get("gen") != u["session_gen"] or now - session.get("seen", 0) > idle \
+                or now - session.get("since", 0) > 24 * 3600:
+            session.clear()
+            if u is not None:
+                flash("Tu sesión ha caducado. Vuelve a entrar.", "warn")
+        else:
+            g.user = u
+            if now - session.get("seen", 0) > 60:
+                session["seen"] = now
+    if request.method == "POST":
+        sent, expected = request.form.get("csrf", ""), session.get("csrf", "")
+        if not expected or not hmac.compare_digest(sent, expected):
             abort(400, "Token CSRF no válido. Recarga la página.")
+    # 2FA exigido por el administrador y aún sin configurar: sólo puede ir a su perfil
+    if g.user and g.user["totp_required"] and not g.user["totp_enabled"] \
+            and request.endpoint not in FORCED_2FA_ALLOWED:
+        flash("El administrador exige verificación en dos pasos para tu cuenta. Actívala para continuar.", "warn")
+        return redirect(url_for("main.profile"))
+    return None
+
+
+def _password_problem(password, username):
+    if len(password) < MIN_PASSWORD:
+        return f"La contraseña debe tener al menos {MIN_PASSWORD} caracteres."
+    if password.strip().lower() == (username or "").strip().lower():
+        return "La contraseña no puede ser igual al nombre de usuario."
+    return None
 
 
 def login_required(f):
@@ -166,6 +202,24 @@ def _client_id_from_name(name, create=True):
     return cur.lastrowid
 
 
+def _safe_url(value):
+    """Sólo se aceptan enlaces http:// o https:// (evita enlaces javascript: y similares)."""
+    value = (value or "").strip()
+    if not value:
+        return ""
+    import re
+    if "://" not in value:
+        # «javascript:…», «data:…», «file:…» no son direcciones; «host:8443» sí (puerto numérico)
+        if re.match(r"^[A-Za-z][A-Za-z0-9+\-]*:(?!\d)", value):
+            return None
+        value = "https://" + value
+    from urllib.parse import urlparse
+    u = urlparse(value)
+    if u.scheme.lower() not in ("http", "https") or not u.netloc or any(c in value for c in '<>"\'\\ '):
+        return None
+    return value
+
+
 def _parse_cpe_field(value):
     """Acepta 'vendor:product' o un CPE 2.3 completo."""
     value = (value or "").strip().lower()
@@ -258,30 +312,113 @@ def setup():
         return redirect(url_for("main.login"))
     if request.method == "POST":
         u, p = request.form.get("username", "").strip(), request.form.get("password", "")
-        if len(u) < 3 or len(p) < 8:
-            flash("Usuario de 3+ caracteres y contraseña de 8+ caracteres.", "error")
+        problem = _password_problem(p, u)
+        if len(u) < 3:
+            flash("El usuario debe tener al menos 3 caracteres.", "error")
+        elif problem:
+            flash(problem, "error")
         else:
             db.execute("INSERT INTO users(username, password_hash, is_admin, created_at) VALUES(?,?,1,?)",
                        (u, generate_password_hash(p), now_iso()))
             db.commit()
             flash("Administrador creado. Inicia sesión.", "ok")
             return redirect(url_for("main.login"))
-    return render_template("setup.html")
+    return render_template("setup.html", min_password=MIN_PASSWORD)
+
+
+_DUMMY_HASH = generate_password_hash("netvuln-usuario-inexistente")
+
+
+def _safe_next(nxt):
+    nxt = nxt or ""
+    return nxt if nxt.startswith("/") and not nxt.startswith("//") and "\\" not in nxt else url_for("main.dashboard")
+
+
+def _complete_login(u):
+    nxt = session.get("pending_next")
+    session.clear()
+    session.permanent = True
+    now = time.time()
+    session.update(uid=u["id"], gen=u["session_gen"], since=now, seen=now, csrf=secrets.token_hex(16))
+    db = get_db()
+    db.execute("UPDATE users SET last_login=?, last_login_ip=? WHERE id=?", (now_iso(), g.client_ip, u["id"]))
+    db.commit()
+    security.record_attempt(g.client_ip, u["username"], True)
+    return redirect(_safe_next(nxt))
+
+
+def _too_many(wait):
+    flash(f"Demasiados intentos fallidos. Espera {math.ceil(wait / 60)} minuto(s) y vuelve a probar.", "error")
 
 
 @bp.route("/login", methods=["GET", "POST"])
 def login():
+    if g.user:
+        return redirect(url_for("main.dashboard"))
+    if get_db().execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0:
+        return redirect(url_for("main.setup"))
+    status = 200
     if request.method == "POST":
-        u = get_db().execute("SELECT * FROM users WHERE username=?",
-                             (request.form.get("username", "").strip(),)).fetchone()
-        if u and check_password_hash(u["password_hash"], request.form.get("password", "")):
+        username = request.form.get("username", "").strip()
+        wait = security.wait_seconds(g.client_ip, username)
+        if wait:
+            _too_many(wait)
+            return render_template("login.html"), 429
+        u = get_db().execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
+        # Se calcula el hash también si el usuario no existe, para no delatar qué usuarios existen
+        ok = check_password_hash(u["password_hash"] if u else _DUMMY_HASH, request.form.get("password", ""))
+        if not (u and ok):
+            security.record_attempt(g.client_ip, username, False)
+            flash("Usuario o contraseña incorrectos.", "error")
+            status = 401
+        elif u["totp_enabled"]:
             session.clear()
-            session["uid"] = u["id"]
-            session.permanent = True
-            nxt = request.args.get("next") or ""
-            return redirect(nxt if nxt.startswith("/") and not nxt.startswith("//") else url_for("main.dashboard"))
-        flash("Usuario o contraseña incorrectos.", "error")
-    return render_template("login.html")
+            session.update(pending_uid=u["id"], pending_ts=time.time(), csrf=secrets.token_hex(16),
+                           pending_next=request.args.get("next"))
+            return redirect(url_for("main.login_2fa"))
+        else:
+            session["pending_next"] = request.args.get("next")
+            return _complete_login(u)
+    return render_template("login.html"), status
+
+
+@bp.route("/login/2fa", methods=["GET", "POST"])
+def login_2fa():
+    uid = session.get("pending_uid")
+    if not uid or time.time() - session.get("pending_ts", 0) > 300:
+        session.clear()
+        flash("Vuelve a introducir tu usuario y contraseña.", "warn")
+        return redirect(url_for("main.login"))
+    db = get_db()
+    u = db.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
+    if u is None or not u["totp_enabled"]:
+        session.clear()
+        return redirect(url_for("main.login"))
+    status = 200
+    if request.method == "POST":
+        wait = security.wait_seconds(g.client_ip, u["username"])
+        if wait:
+            _too_many(wait)
+            return render_template("login_2fa.html"), 429
+        code = request.form.get("code", "")
+        step = security.verify_totp(u["totp_secret"], code, u["totp_last_step"])
+        if step is not None:
+            db.execute("UPDATE users SET totp_last_step=? WHERE id=?", (step, u["id"]))
+            db.commit()
+            return _complete_login(u)
+        remaining = security.use_recovery_code(u["recovery_codes"], code)
+        if remaining is not None:
+            db.execute("UPDATE users SET recovery_codes=? WHERE id=?", (remaining, u["id"]))
+            db.commit()
+            left = len(json.loads(remaining))
+            resp = _complete_login(u)
+            flash(f"Has entrado con un código de recuperación. Te quedan {left}. "
+                  "Genera códigos nuevos en Mi cuenta si te quedan pocos.", "warn")
+            return resp
+        security.record_attempt(g.client_ip, u["username"], False, kind="2fa")
+        flash("Código incorrecto.", "error")
+        status = 401
+    return render_template("login_2fa.html"), status
 
 
 @bp.route("/logout", methods=["POST"])
@@ -290,21 +427,85 @@ def logout():
     return redirect(url_for("main.login"))
 
 
+def _bump_sessions(uid, keep_current=False):
+    """Cierra todas las sesiones abiertas de un usuario (opcionalmente mantiene la actual)."""
+    db = get_db()
+    db.execute("UPDATE users SET session_gen=session_gen+1 WHERE id=?", (uid,))
+    db.commit()
+    if keep_current:
+        session["gen"] = db.execute("SELECT session_gen FROM users WHERE id=?", (uid,)).fetchone()[0]
+
+
 @bp.route("/perfil", methods=["GET", "POST"])
 @login_required
 def profile():
+    db = get_db()
+    u = g.user
+    codes = None
     if request.method == "POST":
-        if not check_password_hash(g.user["password_hash"], request.form.get("current", "")):
-            flash("La contraseña actual no es correcta.", "error")
-        elif len(request.form.get("new", "")) < 8:
-            flash("La nueva contraseña debe tener al menos 8 caracteres.", "error")
-        else:
-            db = get_db()
-            db.execute("UPDATE users SET password_hash=? WHERE id=?",
-                       (generate_password_hash(request.form["new"]), g.user["id"]))
-            db.commit()
-            flash("Contraseña cambiada.", "ok")
-    return render_template("profile.html")
+        action = request.form.get("action", "password")
+        if action == "password":
+            new = request.form.get("new", "")
+            problem = _password_problem(new, u["username"])
+            if not check_password_hash(u["password_hash"], request.form.get("current", "")):
+                flash("La contraseña actual no es correcta.", "error")
+            elif problem:
+                flash(problem, "error")
+            else:
+                db.execute("UPDATE users SET password_hash=? WHERE id=?", (generate_password_hash(new), u["id"]))
+                db.commit()
+                _bump_sessions(u["id"], keep_current=True)
+                flash("Contraseña cambiada. Se han cerrado tus sesiones en otros dispositivos.", "ok")
+        elif action == "2fa_start":
+            session["totp_setup"] = security.new_totp_secret()
+        elif action == "2fa_cancel":
+            session.pop("totp_setup", None)
+        elif action == "2fa_confirm":
+            secret = session.get("totp_setup")
+            step = security.verify_totp(secret, request.form.get("code", ""))
+            if not secret:
+                flash("Empieza de nuevo la activación.", "error")
+            elif step is None:
+                flash("El código no es correcto. Comprueba que la hora del móvil es la correcta y prueba otra vez.", "error")
+            else:
+                codes, hashed = security.new_recovery_codes()
+                db.execute("""UPDATE users SET totp_secret=?, totp_enabled=1, totp_last_step=?, recovery_codes=?
+                              WHERE id=?""", (secret, step, hashed, u["id"]))
+                db.commit()
+                session.pop("totp_setup", None)
+                _bump_sessions(u["id"], keep_current=True)
+                flash("Verificación en dos pasos activada.", "ok")
+        elif action in ("2fa_disable", "2fa_codes"):
+            code = request.form.get("code", "")
+            valid = security.verify_totp(u["totp_secret"], code, u["totp_last_step"]) is not None
+            if not valid:
+                flash("El código de la aplicación no es correcto.", "error")
+            elif action == "2fa_disable":
+                if u["totp_required"]:
+                    flash("El administrador exige la verificación en dos pasos para tu cuenta; no puedes desactivarla.", "error")
+                elif not check_password_hash(u["password_hash"], request.form.get("password", "")):
+                    flash("La contraseña no es correcta.", "error")
+                else:
+                    db.execute("""UPDATE users SET totp_secret=NULL, totp_enabled=0, totp_last_step=NULL,
+                                  recovery_codes=NULL WHERE id=?""", (u["id"],))
+                    db.commit()
+                    _bump_sessions(u["id"], keep_current=True)
+                    flash("Verificación en dos pasos desactivada.", "warn")
+            else:
+                codes, hashed = security.new_recovery_codes()
+                db.execute("UPDATE users SET recovery_codes=? WHERE id=?", (hashed, u["id"]))
+                db.commit()
+                flash("Códigos de recuperación nuevos generados; los anteriores ya no valen.", "ok")
+        if codes is None:
+            return redirect(url_for("main.profile"))
+        g.user = db.execute("SELECT * FROM users WHERE id=?", (u["id"],)).fetchone()
+    u = g.user
+    setup_secret = session.get("totp_setup") if not u["totp_enabled"] else None
+    qr = security.qr_data_uri(security.totp_uri(setup_secret, u["username"])) if setup_secret else None
+    left = len(json.loads(u["recovery_codes"] or "[]"))
+    clients = [] if u["is_admin"] else _clients()
+    return render_template("profile.html", codes=codes, qr=qr, setup_secret=setup_secret, codes_left=left,
+                           min_password=MIN_PASSWORD, my_clients=clients)
 
 
 # ---------------------------------------------------------------- panel
@@ -397,7 +598,7 @@ def _device_form_data():
         "model": f.get("model", "").strip(),
         "version": f.get("version", "").strip(),
         "ip": f.get("ip", "").strip(),
-        "mgmt_url": f.get("mgmt_url", "").strip(),
+        "mgmt_url": _safe_url(f.get("mgmt_url", "")),
         "location": f.get("location", "").strip(),
         "serial": f.get("serial", "").strip(),
         "notes": f.get("notes", "").strip(),
@@ -420,6 +621,8 @@ def device_new():
         data = _device_form_data()
         if not data["name"]:
             flash("El nombre es obligatorio.", "error")
+        elif data["mgmt_url"] is None:
+            flash("La URL de gestión debe empezar por http:// o https://", "error")
         elif not _client_allowed(data["client_id"]):
             flash("Elige uno de tus clientes.", "error")
         else:
@@ -447,6 +650,8 @@ def device_edit(device_id):
         data = _device_form_data()
         if not data["name"]:
             flash("El nombre es obligatorio.", "error")
+        elif data["mgmt_url"] is None:
+            flash("La URL de gestión debe empezar por http:// o https://", "error")
         elif not _client_allowed(data["client_id"]):
             flash("Elige uno de tus clientes.", "error")
         else:
@@ -712,7 +917,7 @@ def import_csv():
                 "name": name, "type": dtype if dtype in valid_types else "otro",
                 "vendor": row.get("fabricante", ""), "model": row.get("modelo", ""),
                 "version": row.get("version", ""), "ip": row.get("ip", ""),
-                "mgmt_url": row.get("url_gestion", ""), "location": row.get("ubicacion", ""),
+                "mgmt_url": _safe_url(row.get("url_gestion", "")) or "", "location": row.get("ubicacion", ""),
                 "serial": row.get("numero_serie", ""), "notes": row.get("notas", ""),
                 "cpe_vendor": cv, "cpe_product": cp, "hw_vendor": hv, "hw_product": hp,
             }
@@ -876,7 +1081,7 @@ def api_status():
 
 
 # ---------------------------------------------------------------- ajustes
-SETTING_KEYS = ["cve_mode", "nvd_api_key", "sync_interval_hours", "smtp_host", "smtp_port", "smtp_security", "smtp_user",
+SETTING_KEYS = ["proxy_mode", "session_idle_hours", "cve_mode", "nvd_api_key", "sync_interval_hours", "smtp_host", "smtp_port", "smtp_security", "smtp_user",
                 "smtp_password", "smtp_from", "email_to", "email_min_severity", "base_url"]
 
 
@@ -896,6 +1101,7 @@ def settings():
                 if k == "smtp_password" and not request.form.get(k):
                     continue  # no borrar la contraseña si el campo se deja vacío
                 set_setting(k, request.form.get(k, "").strip())
+            security._cache["t"] = 0  # aplicar ya el modo de publicación
             flash("Ajustes guardados.", "ok")
             if nvd.full_mode() and not old_mode and not nvd.full_db_ready():
                 nvd.sync_in_background(reason="descarga de la base completa")
@@ -1003,14 +1209,19 @@ def users():
             return redirect(url_for("main.users"))
         if action == "create":
             u, p = request.form.get("username", "").strip(), request.form.get("password", "")
-            if len(u) < 3 or len(p) < 8:
-                flash("Usuario de 3+ caracteres y contraseña de 8+.", "error")
+            problem = _password_problem(p, u)
+            if len(u) < 3:
+                flash("El usuario debe tener al menos 3 caracteres.", "error")
+            elif problem:
+                flash(problem, "error")
             elif db.execute("SELECT 1 FROM users WHERE username=?", (u,)).fetchone():
                 flash("Ese usuario ya existe.", "error")
             else:
                 cur = db.execute("INSERT INTO users(username, password_hash, is_admin, created_at) VALUES(?,?,0,?)",
                                  (u, generate_password_hash(p), now_iso()))
                 _set_role(cur.lastrowid, role, client_ids)
+                if request.form.get("totp_required"):
+                    db.execute("UPDATE users SET totp_required=1 WHERE id=?", (cur.lastrowid,))
                 flash(f"Usuario {u} creado.", "ok")
         elif action == "update" and uid:
             if uid == g.user["id"] and role != "admin":
@@ -1023,11 +1234,24 @@ def users():
             flash("Usuario eliminado.", "ok")
         elif action == "reset" and uid:
             p = request.form.get("password", "")
-            if len(p) >= 8:
-                db.execute("UPDATE users SET password_hash=? WHERE id=?", (generate_password_hash(p), uid))
-                flash("Contraseña cambiada.", "ok")
+            target = db.execute("SELECT username FROM users WHERE id=?", (uid,)).fetchone()
+            problem = _password_problem(p, target["username"] if target else "")
+            if problem:
+                flash(problem, "error")
             else:
-                flash("La contraseña debe tener 8+ caracteres.", "error")
+                db.execute("UPDATE users SET password_hash=? WHERE id=?", (generate_password_hash(p), uid))
+                db.commit()
+                _bump_sessions(uid, keep_current=(uid == g.user["id"]))
+                flash("Contraseña cambiada y sesiones de ese usuario cerradas.", "ok")
+        elif action == "require2fa" and uid:
+            db.execute("UPDATE users SET totp_required=1-totp_required WHERE id=?", (uid,))
+            flash("Cambiada la exigencia de verificación en dos pasos.", "ok")
+        elif action == "reset2fa" and uid:
+            db.execute("""UPDATE users SET totp_secret=NULL, totp_enabled=0, totp_last_step=NULL, recovery_codes=NULL
+                          WHERE id=?""", (uid,))
+            db.commit()
+            _bump_sessions(uid, keep_current=(uid == g.user["id"]))
+            flash("Verificación en dos pasos restablecida: tendrá que volver a configurarla.", "ok")
         db.commit()
         return redirect(url_for("main.users"))
     users_ = []
@@ -1035,4 +1259,5 @@ def users():
         cl = db.execute("""SELECT c.id, c.name FROM user_clients uc JOIN clients c ON c.id=uc.client_id
                            WHERE uc.user_id=? ORDER BY c.name COLLATE NOCASE""", (u["id"],)).fetchall()
         users_.append({"u": u, "role": role_of(u), "clients": cl, "client_ids": {c["id"] for c in cl}})
-    return render_template("users.html", users=users_, roles=ROLES, all_clients=_clients())
+    return render_template("users.html", users=users_, roles=ROLES, all_clients=_clients(),
+                           min_password=MIN_PASSWORD)

@@ -66,7 +66,7 @@
           <span class="small">Publicada {{ f.published|date }}</span>
         </td>
         <td>{{ sev(f.severity, f.cvss) }}</td>
-        <td><div class="desc clip" onclick="this.classList.toggle('clip')">{{ f.description }}</div>
+        <td><div class="desc clip">{{ f.description }}</div>
           {% if f.note %}<div class="small">📝 {{ f.note }}</div>{% endif %}
           {% if f.status=='resuelta' %}<div class="small">Resuelta el {{ f.resolved_at|date }}</div>{% endif %}
         </td>
@@ -74,7 +74,7 @@
           {% if not can_edit %}
           {% elif f.status=='abierta' %}
           <form method="post" action="{{ url_for('main.finding_status', finding_id=f.id) }}" class="inline"
-                onsubmit="const n=prompt('Motivo para aceptar el riesgo (p.ej. servicio no expuesto):'); if(n===null) return false; this.note.value=n;">
+                data-prompt="Motivo para aceptar el riesgo (p.ej. servicio no expuesto):" data-prompt-field="note">
             <input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="note">
             <input type="hidden" name="action" value="aceptar"><input type="hidden" name="back" value="{{ request.full_path }}">
             <button class="btn sm" title="No aplica o está mitigada: deja de contar como pendiente">Aceptar riesgo</button>

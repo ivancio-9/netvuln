@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Usuarios{% endblock %}
-{% macro client_picker(selected, role) %}
-<div class="clients-pick" {% if role=='admin' %}style="display:none"{% endif %}>
+{% macro client_picker(selected) %}
+<div class="clients-pick">
   <div class="small" style="margin-bottom:4px">Clientes a los que tiene acceso:</div>
   <div style="display:flex;flex-wrap:wrap;gap:4px 14px">
   {% for c in all_clients %}
@@ -18,53 +18,61 @@
 <form method="post" class="card role-form">
   <input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="action" value="create">
   <b>Nuevo usuario</b>
-  <div style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0">
+  <div style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0;align-items:center">
     <input name="username" placeholder="Usuario" required autocomplete="off">
-    <input name="password" type="password" placeholder="Contraseña (8+)" required autocomplete="new-password">
+    <input name="password" type="password" placeholder="Contraseña ({{ min_password }}+)" required minlength="{{ min_password }}" autocomplete="new-password">
     <select name="role">{% for k, l in roles %}<option value="{{ k }}" {{ 'selected' if k=='lectura' }}>{{ l }}</option>{% endfor %}</select>
+    <label class="small"><input type="checkbox" name="totp_required" value="1"> Exigir verificación en dos pasos</label>
   </div>
-  {{ client_picker([], 'lectura') }}
+  {{ client_picker([]) }}
   <button class="btn primary" style="margin-top:10px">Crear usuario</button>
 </form>
 
 <div class="tbl"><table>
-  <tr><th>Usuario</th><th>Rol</th><th>Clientes</th><th>Alta</th><th></th></tr>
+  <tr><th>Usuario</th><th>Rol</th><th>Clientes</th><th>2FA</th><th>Último acceso</th><th></th></tr>
   {% for x in users %}{% set u = x.u %}
   <tr>
     <td><b>{{ u.username }}</b>{% if u.id == current_user.id %} <span class="small">(tú)</span>{% endif %}</td>
     <td><span class="badge {{ {'admin':'b-kev','tecnico':'b-ok','lectura':'b-grey'}[x.role] }}">{{ dict(roles)[x.role] }}</span></td>
     <td class="small">{% if x.role=='admin' %}Todos{% else %}{{ x.clients|map(attribute='name')|join(', ') or '— ninguno' }}{% endif %}</td>
-    <td class="small">{{ u.created_at|date }}</td>
+    <td class="small">
+      {% if u.totp_enabled %}<span class="badge b-ok">Activada</span>{% elif u.totp_required %}<span class="badge b-warn">Exigida · pendiente</span>{% else %}No{% endif %}
+      {% if u.totp_required and u.totp_enabled %}<div>exigida</div>{% endif %}
+    </td>
+    <td class="small">{% if u.last_login %}{{ u.last_login|dt }}<div>{{ u.last_login_ip }}</div>{% else %}Nunca{% endif %}</td>
     <td style="white-space:nowrap">
       <details style="display:inline-block;vertical-align:top"><summary class="small">Editar</summary>
-        <form method="post" class="role-form" style="margin-top:8px;min-width:320px;white-space:normal">
-          <input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="id" value="{{ u.id }}">
-          <input type="hidden" name="action" value="update">
-          <select name="role" {{ 'disabled' if u.id == current_user.id }}>{% for k, l in roles %}<option value="{{ k }}" {{ 'selected' if k==x.role }}>{{ l }}</option>{% endfor %}</select>
-          {% if u.id == current_user.id %}<input type="hidden" name="role" value="admin">{% endif %}
-          <div style="margin-top:8px">{{ client_picker(x.client_ids, x.role) }}</div>
-          <button class="btn sm primary" style="margin-top:8px">Guardar</button>
-        </form>
+        <div class="card" style="margin-top:8px;min-width:340px;white-space:normal">
+          <form method="post" class="role-form">
+            <input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="id" value="{{ u.id }}">
+            <input type="hidden" name="action" value="update">
+            <b class="small">Rol y clientes</b><br>
+            {% if u.id == current_user.id %}<input type="hidden" name="role" value="admin"><span class="small">Administrador (no puedes cambiar tu propio rol)</span>
+            {% else %}<select name="role">{% for k, l in roles %}<option value="{{ k }}" {{ 'selected' if k==x.role }}>{{ l }}</option>{% endfor %}</select>
+            <div style="margin-top:8px">{{ client_picker(x.client_ids) }}</div>
+            <button class="btn sm primary" style="margin-top:8px">Guardar</button>{% endif %}
+          </form>
+          <hr style="border:0;border-top:1px solid var(--line);margin:12px 0">
+          <form method="post" style="display:flex;gap:6px;flex-wrap:wrap">
+            <input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="id" value="{{ u.id }}"><input type="hidden" name="action" value="reset">
+            <input name="password" type="password" placeholder="Nueva contraseña ({{ min_password }}+)" required minlength="{{ min_password }}" autocomplete="new-password">
+            <button class="btn sm">Cambiar contraseña</button>
+          </form>
+          <hr style="border:0;border-top:1px solid var(--line);margin:12px 0">
+          <form method="post" style="display:flex;gap:6px;flex-wrap:wrap">
+            <input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="id" value="{{ u.id }}">
+            <button class="btn sm" name="action" value="require2fa">{{ 'No exigir 2FA' if u.totp_required else 'Exigir 2FA' }}</button>
+            {% if u.totp_enabled %}<button class="btn sm danger" name="action" value="reset2fa" data-confirm="¿Restablecer la verificación en dos pasos de {{ u.username }}? Tendrá que volver a configurarla (úsalo si ha perdido el móvil).">Restablecer 2FA</button>{% endif %}
+          </form>
+          {% if u.id != current_user.id %}
+          <hr style="border:0;border-top:1px solid var(--line);margin:12px 0">
+          <form method="post"><input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="id" value="{{ u.id }}">
+            <button class="btn sm danger" name="action" value="delete" data-confirm="¿Eliminar el usuario {{ u.username }}?">Eliminar usuario</button></form>
+          {% endif %}
+        </div>
       </details>
-      <form method="post" class="inline" onsubmit="const p=prompt('Nueva contraseña para {{ u.username }} (8+):'); if(!p) return false; this.password.value=p;">
-        <input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="id" value="{{ u.id }}"><input type="hidden" name="password">
-        <button class="btn sm" name="action" value="reset">Contraseña</button>
-      </form>
-      {% if u.id != current_user.id %}
-      <form method="post" class="inline"><input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="id" value="{{ u.id }}">
-        <button class="btn sm danger" name="action" value="delete" onclick="return confirm('¿Eliminar {{ u.username }}?')">Eliminar</button>
-      </form>
-      {% endif %}
     </td>
   </tr>
   {% endfor %}
 </table></div>
-{% endblock %}
-{% block scripts %}
-<script>
-document.querySelectorAll('.role-form select[name=role]').forEach(sel => {
-  const upd = () => { const p = sel.form.querySelector('.clients-pick'); if (p) p.style.display = sel.value === 'admin' ? 'none' : ''; };
-  sel.addEventListener('change', upd); upd();
-});
-</script>
 {% endblock %}

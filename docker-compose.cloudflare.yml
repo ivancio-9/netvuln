@@ -1,0 +1,32 @@
+# NetVuln publicado en internet con Cloudflare Tunnel (sin abrir puertos en el router).
+# Cloudflare sólo transporta el tráfico con HTTPS; el inicio de sesión (contraseña + 2FA) lo gestiona NetVuln.
+#
+# 1. Cloudflare Zero Trust → Networks → Tunnels → Create a tunnel → Cloudflared. Copia el token.
+# 2. Pega el token abajo en TUNNEL_TOKEN (o como variable de entorno del stack en Portainer).
+# 3. En el túnel, añade una ruta pública (Public hostname / Published application):
+#      netvuln.tudominio.com  →  HTTP  →  netvuln:8080
+# 4. En NetVuln: Ajustes → Seguridad y acceso → «A través de Cloudflare Tunnel».
+services:
+  netvuln:
+    image: ghcr.io/ivancio-9/netvuln:latest
+    container_name: netvuln
+    restart: unless-stopped
+    ports:
+      - "8090:8080"   # acceso desde tu red local; quítalo si sólo vas a entrar por Cloudflare
+    environment:
+      - TZ=Europe/Madrid
+    volumes:
+      - netvuln-data:/data
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: netvuln-cloudflared
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      - TUNNEL_TOKEN=${TUNNEL_TOKEN}
+    depends_on:
+      - netvuln
+
+volumes:
+  netvuln-data:

@@ -9,7 +9,7 @@
   </div>
   <div class="actions">
     <form method="get">
-      <select name="cliente" onchange="this.form.submit()">
+      <select name="cliente" data-autosubmit>
         <option value="">Todos los clientes</option>
         {% for c in clients %}<option value="{{ c.id }}" {{ 'selected' if c.id==client_id }}>{{ c.name }}</option>{% endfor %}
       </select>

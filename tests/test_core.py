@@ -48,6 +48,10 @@ def test_versions():
     print("versiones OK")
 
 
+def tok(client, url="/login"):
+    return re.search(r'name="csrf" value="([^"]+)"', client.get(url).get_data(as_text=True)).group(1)
+
+
 def wait_sync():
     time.sleep(0.2)
     for _ in range(100):
@@ -62,8 +66,8 @@ def run():
     app = create_app(start_scheduler=False)
     cl = app.test_client()
     assert "/setup" in cl.get("/").location
-    cl.post("/setup", data={"username": "admin", "password": "supersecreta"})
-    assert cl.post("/login", data={"username": "admin", "password": "supersecreta"}).status_code == 302
+    cl.post("/setup", data={"username": "admin", "password": "supersecreta", "csrf": tok(cl, "/setup")})
+    assert cl.post("/login", data={"username": "admin", "password": "supersecreta", "csrf": tok(cl)}).status_code == 302
     csrf = re.search(r'name="csrf" value="([^"]+)"', cl.get("/").get_data(as_text=True)).group(1)
     db = dbmod.connect()
 
@@ -203,9 +207,9 @@ def run():
 
     def login(user, pw):
         c = app.test_client()
-        assert c.post("/login", data={"username": user, "password": pw}).status_code == 302
-        tok = re.search(r'name="csrf" value="([^"]+)"', c.get("/").get_data(as_text=True)).group(1)
-        return c, tok
+        assert c.post("/login", data={"username": user, "password": pw, "csrf": tok(c)}).status_code == 302
+        tk = re.search(r'name="csrf" value="([^"]+)"', c.get("/").get_data(as_text=True)).group(1)
+        return c, tk
 
     rc, rtok = login("ruiz", "clave-ruiz-1")
     page = rc.get("/dispositivos").get_data(as_text=True)

@@ -28,6 +28,12 @@ def create_app(start_scheduler=None):
     app.config["MAX_CONTENT_LENGTH"] = 10 * 1024 * 1024
     app.config["SESSION_COOKIE_HTTPONLY"] = True
     app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+    from datetime import timedelta
+    from .security import SessionInterface, add_headers
+    app.session_interface = SessionInterface()
+    # Duración máxima de una sesión; la caducidad por inactividad se controla en cada petición
+    app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(hours=24)
+    app.after_request(add_headers)
     with app.app_context():
         init_db()
 

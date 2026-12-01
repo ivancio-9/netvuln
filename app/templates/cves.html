@@ -22,7 +22,7 @@
       {% if c.is_kev %}<br><span class="badge b-kev">Explotada (KEV)</span>{% endif %}<br><span class="small">{{ c.published|date }}</span></td>
     <td>{{ sev(c.severity, c.cvss) }}</td>
     <td class="mono small">{{ (c.products or '').replace(',', ', ') }}</td>
-    <td><div class="desc clip" onclick="this.classList.toggle('clip')">{{ c.description }}</div></td>
+    <td><div class="desc clip">{{ c.description }}</div></td>
     <td><a href="{{ url_for('main.cve_detail', cve_id=c.id) }}"><b>{{ c.n_devices }}</b></a></td>
   </tr>
   {% endfor %}

@@ -22,5 +22,5 @@
 
 {% macro enter(d) -%}
 {% set url = d.mgmt_url or ('https://' ~ d.ip if d.ip else '') %}
-{% if url %}<a class="btn sm go" href="{{ url }}" target="_blank" rel="noopener">Entrar ↗</a>{% endif %}
+{% if url and (url.lower().startswith('http://') or url.lower().startswith('https://')) %}<a class="btn sm go" href="{{ url }}" target="_blank" rel="noopener">Entrar ↗</a>{% endif %}
 {%- endmacro %}
