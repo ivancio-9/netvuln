@@ -1,0 +1,90 @@
+{% extends "base.html" %}
+{% from "_macros.html" import sev, counts, enter %}
+{% block title %}Panel{% endblock %}
+{% block content %}
+<div class="head">
+  <div>
+    <h1>Panel</h1>
+    <p class="sub">Dispositivos afectados por CVEs publicadas, ordenados por urgencia.</p>
+  </div>
+  <div class="actions">
+    <form method="get">
+      <select name="cliente" onchange="this.form.submit()">
+        <option value="">Todos los clientes</option>
+        {% for c in clients %}<option value="{{ c.id }}" {{ 'selected' if c.id==client_id }}>{{ c.name }}</option>{% endfor %}
+      </select>
+    </form>
+    <form method="post" action="{{ url_for('main.sync_now') }}" class="inline">
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+      <button class="btn" {{ 'disabled' if sync_running }}>{% if sync_running %}<span class="spin"></span>Sincronizando…{% else %}Buscar CVEs ahora{% endif %}</button>
+    </form>
+    <a class="btn primary" href="{{ url_for('main.device_new') }}">+ Dispositivo</a>
+  </div>
+</div>
+
+{% if not has_key and current_user.is_admin %}
+<div class="banner info">Consejo: pide una <a href="https://nvd.nist.gov/developers/request-an-api-key" target="_blank">clave gratuita de la API del NVD</a> y ponla en <a href="{{ url_for('main.settings') }}">Ajustes</a>: las descargas serán unas 10 veces más rápidas.</div>
+{% endif %}
+{% if stats.no_cpe %}
+<div class="banner"><b>{{ stats.no_cpe }}</b> dispositivo(s) sin producto CPE o sin versión: no se pueden cruzar con las CVEs. <a href="{{ url_for('main.devices', estado='sin_cpe') }}">Revisarlos</a></div>
+{% endif %}
+
+<div class="stats">
+  <div class="stat"><div class="n">{{ stats.devices }}</div><div class="l">Dispositivos</div></div>
+  <div class="stat high"><div class="n">{{ stats.affected }}</div><div class="l">Afectados por alguna CVE</div></div>
+  <div class="stat crit"><div class="n">{{ stats.crit }}</div><div class="l">CVE críticas abiertas</div></div>
+  <div class="stat high"><div class="n">{{ stats.high }}</div><div class="l">CVE altas abiertas</div></div>
+  <div class="stat kev"><div class="n">{{ stats.kev }}</div><div class="l">Equipos con CVE explotada (KEV)</div></div>
+</div>
+
+<h2>Dispositivos que hay que actualizar</h2>
+{% if affected %}
+<div class="tbl"><table>
+  <tr><th>Cliente</th><th>Dispositivo</th><th>Fabricante / modelo</th><th>Versión</th><th>CVE abiertas</th><th>CVSS máx.</th><th></th></tr>
+  {% for d in affected %}
+  <tr>
+    <td>{{ d.client or '—' }}</td>
+    <td><a href="{{ url_for('main.device_detail', device_id=d.id) }}"><b>{{ d.name }}</b></a><div class="small">{{ TYPE_LABELS.get(d.type, d.type) }}{% if d.location %} · {{ d.location }}{% endif %}</div></td>
+    <td>{{ d.vendor }} {{ d.model }}</td>
+    <td class="mono">{{ d.version }}</td>
+    <td>{{ counts(d) }}</td>
+    <td><b>{{ '%.1f'|format(d.max_cvss) if d.max_cvss else '—' }}</b></td>
+    <td style="white-space:nowrap">{{ enter(d) }} <a class="btn sm" href="{{ url_for('main.device_detail', device_id=d.id) }}">Ver CVEs</a></td>
+  </tr>
+  {% endfor %}
+</table></div>
+{% else %}
+<div class="card empty">
+  {% if stats.devices == 0 %}Aún no hay dispositivos. <a href="{{ url_for('main.device_new') }}">Añade uno</a> o <a href="{{ url_for('main.import_csv') }}">importa un CSV</a>.
+  {% elif stats.pending %}Descargando CVEs de {{ stats.pending }} dispositivo(s)…
+  {% else %}Ningún dispositivo tiene CVEs abiertas. 🎉{% endif %}
+</div>
+{% endif %}
+
+<div class="cols" style="margin-top:8px">
+  <div>
+    <h2>Última sincronización</h2>
+    <div class="card small">
+      {% if last %}
+      <div><b>{{ last.started|dt }} UTC</b> · <span class="badge {{ 'b-ok' if last.status=='ok' else ('b-grey' if last.status=='en curso' else 'b-warn') }}">{{ last.status }}</span></div>
+      <div style="margin-top:6px">{{ last.message }}</div>
+      {% else %}Todavía no se ha sincronizado.{% endif %}
+    </div>
+  </div>
+  <div>
+    <h2>Detectadas recientemente</h2>
+    {% if recent %}
+    <div class="tbl"><table>
+      {% for r in recent %}
+      <tr>
+        <td class="small" style="white-space:nowrap">{{ r.first_seen|date }}</td>
+        <td><a class="mono" href="{{ url_for('main.cve_detail', cve_id=r.cve_id) }}">{{ r.cve_id }}</a> {% if r.is_kev %}<span class="badge b-kev">KEV</span>{% endif %}</td>
+        <td>{{ sev(r.severity, r.cvss) }}</td>
+        <td><a href="{{ url_for('main.device_detail', device_id=r.device_id) }}">{{ r.device }}</a> <span class="small">{{ r.client }}</span></td>
+      </tr>
+      {% endfor %}
+    </table></div>
+    {% else %}<div class="card empty small">Nada todavía.</div>{% endif %}
+  </div>
+</div>
+{% endblock %}

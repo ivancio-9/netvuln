@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block title %}Importar CSV{% endblock %}
+{% block content %}
+<div class="head"><div><h1>Importar dispositivos desde CSV</h1>
+<p class="sub">Vale un CSV exportado desde Excel (separado por «;» o «,»). Los clientes que no existan se crean solos.</p></div>
+<div class="actions"><a class="btn" href="{{ url_for('main.csv_template') }}">Descargar plantilla</a></div></div>
+<form method="post" enctype="multipart/form-data" class="card">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  <input type="file" name="file" accept=".csv,text/csv" required>
+  <label class="small" style="display:block;margin:12px 0"><input type="checkbox" name="update" value="1" checked>
+    Si ya existe un dispositivo con el mismo nombre y cliente, actualizarlo (útil para cargar versiones nuevas)</label>
+  <button class="btn primary">Importar</button>
+</form>
+<div class="card">
+  <b>Columnas</b> <span class="small">(la primera fila debe tener estos nombres; sólo «nombre» es obligatoria)</span>
+  <table style="margin-top:8px">
+    <tr><td class="mono">cliente</td><td>Nombre del cliente o sede</td></tr>
+    <tr><td class="mono">nombre</td><td>Nombre del equipo *</td></tr>
+    <tr><td class="mono">tipo</td><td>switch, ap, router, firewall, camara, nvr, servidor u otro</td></tr>
+    <tr><td class="mono">fabricante / modelo</td><td>Texto libre (Fortinet / FortiGate 60F)</td></tr>
+    <tr><td class="mono">version</td><td>Firmware o sistema instalado (7.2.5)</td></tr>
+    <tr><td class="mono">ip / url_gestion</td><td>Para el botón «Entrar»</td></tr>
+    <tr><td class="mono">ubicacion / numero_serie / notas</td><td>Opcionales</td></tr>
+    <tr><td class="mono">cpe</td><td><span class="mono">fabricante:producto</span> del NVD (fortinet:fortios). Si se deja vacío se intenta deducir para los fabricantes habituales.</td></tr>
+    <tr><td class="mono">cpe_hardware</td><td>Opcional, p.ej. <span class="mono">fortinet:fortigate-60f</span></td></tr>
+  </table>
+</div>
+{% endblock %}

@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% from "_macros.html" import sev %}
+{% block title %}CVEs{% endblock %}
+{% block content %}
+<div class="head">
+  <div><h1>CVEs que afectan a tu inventario</h1><p class="sub">{{ cves|length }} CVE con al menos un dispositivo afectado (abiertas).</p></div>
+  <div class="actions"><a class="btn" href="{{ url_for('main.export_findings') }}">Exportar CSV</a></div>
+</div>
+<form class="filters" method="get">
+  <input name="q" value="{{ f.q }}" placeholder="CVE-2024-… o texto">
+  <select name="gravedad"><option value="">Cualquier gravedad</option>
+    {% for s in ['CRITICAL','HIGH','MEDIUM','LOW'] %}<option value="{{ s }}" {{ 'selected' if f.gravedad==s }}>{{ s|sev }}</option>{% endfor %}</select>
+  <label class="small" style="display:flex;align-items:center;gap:5px"><input type="checkbox" name="kev" value="1" {{ 'checked' if f.kev }}> Sólo explotadas (KEV)</label>
+  <button class="btn">Filtrar</button>
+</form>
+{% if cves %}
+<div class="tbl"><table>
+  <tr><th>CVE</th><th>Gravedad</th><th>Producto</th><th>Descripción</th><th>Equipos</th></tr>
+  {% for c in cves %}
+  <tr>
+    <td style="white-space:nowrap"><a class="mono" href="{{ url_for('main.cve_detail', cve_id=c.id) }}"><b>{{ c.id }}</b></a>
+      {% if c.is_kev %}<br><span class="badge b-kev">Explotada (KEV)</span>{% endif %}<br><span class="small">{{ c.published|date }}</span></td>
+    <td>{{ sev(c.severity, c.cvss) }}</td>
+    <td class="mono small">{{ (c.products or '').replace(',', ', ') }}</td>
+    <td><div class="desc clip" onclick="this.classList.toggle('clip')">{{ c.description }}</div></td>
+    <td><a href="{{ url_for('main.cve_detail', cve_id=c.id) }}"><b>{{ c.n_devices }}</b></a></td>
+  </tr>
+  {% endfor %}
+</table></div>
+{% else %}<div class="card empty">No hay CVEs abiertas con esos filtros.</div>{% endif %}
+{% endblock %}

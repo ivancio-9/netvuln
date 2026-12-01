@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block title %}Clientes{% endblock %}
+{% block content %}
+<div class="head"><div><h1>Clientes</h1><p class="sub">Agrupa los dispositivos por cliente o sede.</p></div></div>
+<form method="post" class="card" style="display:flex;gap:8px;flex-wrap:wrap">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  <input name="name" placeholder="Nombre del cliente" required>
+  <input name="notes" placeholder="Notas (contacto, contrato…)" style="flex:1">
+  <button class="btn primary">Añadir cliente</button>
+</form>
+{% if clients %}
+<div class="tbl"><table>
+  <tr><th>Cliente</th><th>Dispositivos</th><th>Afectados</th><th>CVE críticas</th><th>Notas</th><th></th></tr>
+  {% for c in clients %}
+  <tr>
+    <td><b>{{ c.name }}</b></td>
+    <td><a href="{{ url_for('main.devices', cliente=c.id) }}">{{ c.n_devices }}</a></td>
+    <td>{% if c.n_affected %}<a href="{{ url_for('main.dashboard', cliente=c.id) }}"><span class="badge b-HIGH">{{ c.n_affected }}</span></a>{% else %}0{% endif %}</td>
+    <td>{% if c.n_crit %}<span class="badge b-CRITICAL">{{ c.n_crit }}</span>{% else %}0{% endif %}</td>
+    <td class="small">{{ c.notes }}</td>
+    <td style="white-space:nowrap">
+      <details><summary class="small">Editar</summary>
+        <form method="post" style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap">
+          <input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="id" value="{{ c.id }}">
+          <input name="name" value="{{ c.name }}"><input name="notes" value="{{ c.notes }}">
+          <button class="btn sm">Guardar</button>
+          <button class="btn sm danger" name="delete" value="1" onclick="return confirm('¿Eliminar el cliente? Sus dispositivos se conservan sin cliente.')">Eliminar</button>
+        </form>
+      </details>
+    </td>
+  </tr>
+  {% endfor %}
+</table></div>
+{% else %}<div class="card empty">Aún no hay clientes.</div>{% endif %}
+{% endblock %}

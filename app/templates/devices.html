@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% from "_macros.html" import device_state, enter %}
+{% block title %}Dispositivos{% endblock %}
+{% block content %}
+<div class="head">
+  <div><h1>Dispositivos</h1><p class="sub">{{ devices|length }} dispositivo(s)</p></div>
+  <div class="actions">
+    <a class="btn" href="{{ url_for('main.export_devices') }}">Exportar CSV</a>
+    <a class="btn" href="{{ url_for('main.export_findings') }}">Exportar CVEs afectadas</a>
+    <a class="btn" href="{{ url_for('main.import_csv') }}">Importar CSV</a>
+    <a class="btn primary" href="{{ url_for('main.device_new', cliente=f.cliente or '') }}">+ Dispositivo</a>
+  </div>
+</div>
+<form class="filters" method="get">
+  <input name="q" value="{{ f.q }}" placeholder="Buscar nombre, modelo, IP…">
+  <select name="cliente"><option value="">Todos los clientes</option>
+    {% for c in clients %}<option value="{{ c.id }}" {{ 'selected' if c.id==f.cliente }}>{{ c.name }}</option>{% endfor %}</select>
+  <select name="tipo"><option value="">Todos los tipos</option>
+    {% for t, l in types %}<option value="{{ t }}" {{ 'selected' if t==f.tipo }}>{{ l }}</option>{% endfor %}</select>
+  <select name="estado">
+    <option value="">Cualquier estado</option>
+    <option value="afectados" {{ 'selected' if f.estado=='afectados' }}>Con CVE abiertas</option>
+    <option value="ok" {{ 'selected' if f.estado=='ok' }}>Sin CVE conocidas</option>
+    <option value="sin_cpe" {{ 'selected' if f.estado=='sin_cpe' }}>Sin CPE / versión</option>
+  </select>
+  <button class="btn">Filtrar</button>
+</form>
+{% if devices %}
+<div class="tbl"><table>
+  <tr><th>Cliente</th><th>Nombre</th><th>Tipo</th><th>Fabricante / modelo</th><th>Versión</th><th>IP</th><th>Estado</th><th></th></tr>
+  {% for d in devices %}
+  <tr>
+    <td>{{ d.client or '—' }}</td>
+    <td><a href="{{ url_for('main.device_detail', device_id=d.id) }}"><b>{{ d.name }}</b></a>{% if d.location %}<div class="small">{{ d.location }}</div>{% endif %}</td>
+    <td>{{ TYPE_LABELS.get(d.type, d.type) }}</td>
+    <td>{{ d.vendor }} {{ d.model }}{% if d.cpe_vendor %}<div class="small mono">{{ d.cpe_vendor }}:{{ d.cpe_product }}</div>{% endif %}</td>
+    <td class="mono">{{ d.version or '—' }}</td>
+    <td class="mono">{{ d.ip }}</td>
+    <td>{{ device_state(d) }}</td>
+    <td style="white-space:nowrap">{{ enter(d) }} <a class="btn sm" href="{{ url_for('main.device_edit', device_id=d.id) }}">Editar</a></td>
+  </tr>
+  {% endfor %}
+</table></div>
+{% else %}<div class="card empty">No hay dispositivos con esos filtros.</div>{% endif %}
+{% endblock %}

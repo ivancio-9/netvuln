@@ -1,0 +1,94 @@
+{% extends "base.html" %}
+{% block title %}{{ 'Editar' if d.id else 'Nuevo' }} dispositivo{% endblock %}
+{% block content %}
+<div class="head"><div>
+  <h1>{{ 'Editar ' ~ d.name if d.id else 'Nuevo dispositivo' }}</h1>
+  <p class="sub">El campo <b>Producto CPE</b> es lo que se usa para buscar CVEs: identifica el sistema operativo o firmware del equipo tal como lo nombra el NVD.</p>
+</div></div>
+<form method="post" class="card">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  <div class="grid">
+    <div class="field"><label>Nombre *</label><input name="name" value="{{ d.name or '' }}" required placeholder="FW-Oficina-Madrid"></div>
+    <div class="field"><label>Cliente</label>
+      <select name="client_id"><option value="">— Sin cliente —</option>
+        {% for c in clients %}<option value="{{ c.id }}" {{ 'selected' if c.id==d.client_id }}>{{ c.name }}</option>{% endfor %}</select>
+      <input name="new_client" placeholder="…o escribe uno nuevo" style="margin-top:6px">
+    </div>
+    <div class="field"><label>Tipo</label>
+      <select name="type">{% for t, l in types %}<option value="{{ t }}" {{ 'selected' if t==d.type }}>{{ l }}</option>{% endfor %}</select></div>
+    <div class="field"><label>Ubicación / sede</label><input name="location" value="{{ d.location or '' }}"></div>
+    <div class="field"><label>Fabricante</label><input name="vendor" id="vendor" value="{{ d.vendor or '' }}" placeholder="Fortinet"></div>
+    <div class="field"><label>Modelo</label><input name="model" id="model" value="{{ d.model or '' }}" placeholder="FortiGate 60F"></div>
+    <div class="field"><label>Versión instalada (firmware/SO)</label><input name="version" value="{{ d.version or '' }}" class="mono" placeholder="7.2.5"></div>
+    <div class="field"><label>IP</label><input name="ip" value="{{ d.ip or '' }}" class="mono"></div>
+    <div class="field"><label>URL de gestión</label><input name="mgmt_url" value="{{ d.mgmt_url or '' }}" placeholder="https://10.0.0.1:8443"><div class="hint">Si se deja vacía, el botón «Entrar» abre https://IP</div></div>
+    <div class="field"><label>Nº de serie</label><input name="serial" value="{{ d.serial or '' }}"></div>
+  </div>
+
+  <h2>Producto CPE (para cruzar con CVEs)</h2>
+  <div class="grid">
+    <div class="field">
+      <label>Producto CPE (fabricante:producto)</label>
+      <input name="cpe" id="cpe" class="mono" value="{{ (d.cpe_vendor ~ ':' ~ d.cpe_product) if d.cpe_vendor else '' }}" placeholder="fortinet:fortios">
+      <div class="hint">Elige uno habitual, búscalo en el NVD o pega un CPE 2.3 completo.</div>
+    </div>
+    <div class="field">
+      <label>Habituales</label>
+      <select id="preset"><option value="">— Elegir —</option>
+        {% for label, v, p, _ in presets %}<option value="{{ v }}:{{ p }}">{{ label }}</option>{% endfor %}</select>
+    </div>
+    <div class="field">
+      <label>Buscar en el diccionario del NVD</label>
+      <div style="display:flex;gap:6px"><input id="cpeq" placeholder="p.ej. hikvision DS-2CD2143"><button type="button" class="btn" id="cpebtn">Buscar</button></div>
+      <div class="cpe-results" id="cperes"></div>
+    </div>
+  </div>
+  <details style="margin-top:12px"><summary>Opciones avanzadas: CPE de hardware</summary>
+    <div class="grid" style="margin-top:10px">
+      <div class="field"><label>CPE de hardware (opcional)</label>
+        <input name="hw_cpe" class="mono" value="{{ (d.hw_vendor ~ ':' ~ d.hw_product) if d.hw_vendor else '' }}" placeholder="fortinet:fortigate-60f">
+        <div class="hint">Algunas CVE sólo afectan a un firmware cuando corre en ciertos modelos. Si lo rellenas, esas CVE se confirman o descartan; si no, salen como «revisar».</div></div>
+    </div>
+  </details>
+
+  <div class="field" style="margin-top:14px"><label>Notas</label><textarea name="notes" rows="3">{{ d.notes or '' }}</textarea></div>
+  <div class="actions" style="margin-top:16px">
+    <button class="btn primary">Guardar</button>
+    {% if not d.id %}<button class="btn" name="again" value="1">Guardar y añadir otro</button>{% endif %}
+    <a class="btn" href="{{ url_for('main.device_detail', device_id=d.id) if d.id else url_for('main.devices') }}">Cancelar</a>
+  </div>
+</form>
+{% if d.id %}
+<form method="post" action="{{ url_for('main.device_delete', device_id=d.id) }}" onsubmit="return confirm('¿Eliminar {{ d.name }} y su historial?')">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}"><button class="btn danger">Eliminar dispositivo</button>
+</form>
+{% endif %}
+{% endblock %}
+{% block scripts %}
+<script>
+const cpe = document.getElementById('cpe');
+document.getElementById('preset').addEventListener('change', e => { if (e.target.value) cpe.value = e.target.value; });
+const q = document.getElementById('cpeq'), res = document.getElementById('cperes');
+q.value = [document.getElementById('vendor').value, document.getElementById('model').value].join(' ').trim();
+async function buscar() {
+  if (q.value.trim().length < 3) return;
+  res.style.display = 'block'; res.innerHTML = '<div class="small"><span class="spin"></span>Buscando en el NVD…</div>';
+  try {
+    const r = await fetch('{{ url_for("main.api_cpe") }}?q=' + encodeURIComponent(q.value));
+    const j = await r.json();
+    if (j.error) { res.innerHTML = '<div class="small">Error: ' + j.error + '</div>'; return; }
+    if (!j.length) { res.innerHTML = '<div class="small">Sin resultados. Prueba con menos palabras (p.ej. sólo el fabricante y la serie).</div>'; return; }
+    res.innerHTML = '';
+    j.forEach(x => {
+      const d = document.createElement('div');
+      const tipo = {o: 'SO/firmware', h: 'hardware', a: 'aplicación'}[x.part] || x.part;
+      d.innerHTML = '<span class="mono"><b>' + x.vendor + ':' + x.product + '</b></span> <span class="badge b-outline">' + tipo + '</span><div class="small">' + (x.example || '') + '</div>';
+      d.onclick = () => { cpe.value = x.vendor + ':' + x.product; res.style.display = 'none'; };
+      res.appendChild(d);
+    });
+  } catch (e) { res.innerHTML = '<div class="small">No se pudo consultar el NVD.</div>'; }
+}
+document.getElementById('cpebtn').addEventListener('click', buscar);
+q.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); buscar(); } });
+</script>
+{% endblock %}

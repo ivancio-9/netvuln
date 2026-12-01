@@ -1,0 +1,88 @@
+{% extends "base.html" %}
+{% from "_macros.html" import sev, counts, enter %}
+{% block title %}{{ d.name }}{% endblock %}
+{% block content %}
+<div class="head">
+  <div>
+    <h1>{{ d.name }}</h1>
+    <p class="sub">{{ d.client or 'Sin cliente' }} · {{ TYPE_LABELS.get(d.type, d.type) }}{% if d.location %} · {{ d.location }}{% endif %}</p>
+  </div>
+  <div class="actions">
+    {{ enter(d) }}
+    <a class="btn" href="{{ url_for('main.device_edit', device_id=d.id) }}">Editar</a>
+  </div>
+</div>
+
+<div class="cols">
+  <div>
+    <div class="card">
+      <dl class="kv">
+        <dt>Fabricante</dt><dd>{{ d.vendor or '—' }}</dd>
+        <dt>Modelo</dt><dd>{{ d.model or '—' }}</dd>
+        <dt>Versión</dt><dd class="mono"><b>{{ d.version or '—' }}</b>{% if d.version_updated_at %} <span class="small">(desde {{ d.version_updated_at|date }})</span>{% endif %}</dd>
+        <dt>IP</dt><dd class="mono">{{ d.ip or '—' }}</dd>
+        <dt>Nº serie</dt><dd class="mono">{{ d.serial or '—' }}</dd>
+        <dt>Producto CPE</dt><dd class="mono">{{ (d.cpe_vendor ~ ':' ~ d.cpe_product) if d.cpe_vendor else '—' }}</dd>
+        {% if d.hw_vendor %}<dt>CPE hardware</dt><dd class="mono">{{ d.hw_vendor }}:{{ d.hw_product }}</dd>{% endif %}
+        <dt>CVEs descargadas</dt><dd>{{ (d.product_sync|dt ~ ' UTC') if d.product_sync else 'pendiente' }}{% if d.product_error %}<div class="small" style="color:var(--err)">{{ d.product_error }}</div>{% endif %}</dd>
+      </dl>
+      {% if d.notes %}<p class="small" style="white-space:pre-wrap;margin-top:12px">{{ d.notes }}</p>{% endif %}
+    </div>
+    <div class="card">
+      <b>¿Lo has actualizado?</b>
+      <p class="small" style="margin:4px 0 10px">Indica la nueva versión y se recalculan las CVEs al momento.</p>
+      <form method="post" action="{{ url_for('main.device_update_version', device_id=d.id) }}" style="display:flex;gap:6px">
+        <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+        <input name="version" class="mono" value="{{ d.version or '' }}" style="flex:1">
+        <button class="btn primary">Guardar versión</button>
+      </form>
+    </div>
+    {% if not d.cpe_vendor %}<div class="banner">Este equipo no tiene producto CPE: <a href="{{ url_for('main.device_edit', device_id=d.id) }}">asígnalo</a> para buscar sus CVEs.</div>{% endif %}
+  </div>
+
+  <div>
+    <div class="tabs">
+      {% for key, label in [('abierta','Abiertas'),('aceptada','Riesgo aceptado'),('resuelta','Resueltas'),('todas','Todas')] %}
+      <a href="?estado={{ key }}" class="{{ 'on' if status==key }}">{{ label }}{% if key!='todas' %} ({{ tab_counts.get(key, 0) }}){% endif %}</a>
+      {% endfor %}
+    </div>
+    {% if findings %}
+    <div class="tbl"><table>
+      <tr><th>CVE</th><th>Gravedad</th><th>Descripción</th><th></th></tr>
+      {% for f in findings %}
+      <tr>
+        <td style="white-space:nowrap">
+          <a class="mono" href="{{ url_for('main.cve_detail', cve_id=f.cve_id) }}"><b>{{ f.cve_id }}</b></a><br>
+          {% if f.is_kev %}<span class="badge b-kev" title="En el catálogo KEV de CISA desde {{ f.kev_added }}">Explotada (KEV)</span><br>{% endif %}
+          {% if f.confidence=='revisar' %}<span class="badge b-warn" title="La CVE depende del modelo de hardware; revisa si aplica">Revisar</span><br>{% endif %}
+          <span class="small">Publicada {{ f.published|date }}</span>
+        </td>
+        <td>{{ sev(f.severity, f.cvss) }}</td>
+        <td><div class="desc clip" onclick="this.classList.toggle('clip')">{{ f.description }}</div>
+          {% if f.note %}<div class="small">📝 {{ f.note }}</div>{% endif %}
+          {% if f.status=='resuelta' %}<div class="small">Resuelta el {{ f.resolved_at|date }}</div>{% endif %}
+        </td>
+        <td style="white-space:nowrap">
+          {% if f.status=='abierta' %}
+          <form method="post" action="{{ url_for('main.finding_status', finding_id=f.id) }}" class="inline"
+                onsubmit="const n=prompt('Motivo para aceptar el riesgo (p.ej. servicio no expuesto):'); if(n===null) return false; this.note.value=n;">
+            <input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="note">
+            <input type="hidden" name="action" value="aceptar"><input type="hidden" name="back" value="{{ request.full_path }}">
+            <button class="btn sm" title="No aplica o está mitigada: deja de contar como pendiente">Aceptar riesgo</button>
+          </form>
+          {% elif f.status=='aceptada' %}
+          <form method="post" action="{{ url_for('main.finding_status', finding_id=f.id) }}" class="inline">
+            <input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="action" value="reabrir">
+            <input type="hidden" name="back" value="{{ request.full_path }}"><button class="btn sm">Reabrir</button>
+          </form>
+          {% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </table></div>
+    {% else %}
+    <div class="card empty">{% if status=='abierta' %}{% if d.product_sync %}No hay CVEs abiertas para esta versión. ✅{% else %}Las CVEs de este producto aún no se han descargado.{% endif %}{% else %}Nada en esta pestaña.{% endif %}</div>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

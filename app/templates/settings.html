@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% block title %}Ajustes{% endblock %}
+{% block content %}
+<div class="head"><div><h1>Ajustes</h1></div>
+  <div class="actions">
+    <form method="post" class="inline"><input type="hidden" name="csrf" value="{{ csrf_token() }}">
+      <button class="btn" name="action" value="sync" {{ 'disabled' if sync_running }}>Sincronizar ahora</button>
+      <button class="btn" name="action" value="resync" onclick="return confirm('Vuelve a descargar todas las CVEs de todos los productos. ¿Seguir?')" {{ 'disabled' if sync_running }}>Descarga completa</button>
+    </form>
+  </div>
+</div>
+<form method="post" class="card">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  <h2 style="margin-top:0">Fuente de CVEs (NVD)</h2>
+  <div class="grid">
+    <div class="field"><label>Clave API del NVD</label><input name="nvd_api_key" value="{{ v.nvd_api_key }}" class="mono">
+      <div class="hint">Gratis en <a href="https://nvd.nist.gov/developers/request-an-api-key" target="_blank">nvd.nist.gov</a>. Sin clave funciona, pero más lento.</div></div>
+    <div class="field"><label>Buscar CVEs nuevas cada (horas)</label><input name="sync_interval_hours" type="number" min="1" value="{{ v.sync_interval_hours or 12 }}"></div>
+    <div class="field"><label>URL pública de NetVuln</label><input name="base_url" value="{{ v.base_url }}" placeholder="https://netvuln.midominio.es">
+      <div class="hint">Para los enlaces de los emails.</div></div>
+  </div>
+  <h2>Avisos por email</h2>
+  <div class="grid">
+    <div class="field"><label>Servidor SMTP</label><input name="smtp_host" value="{{ v.smtp_host }}" placeholder="smtp.office365.com"></div>
+    <div class="field"><label>Puerto</label><input name="smtp_port" value="{{ v.smtp_port or 587 }}"></div>
+    <div class="field"><label>Seguridad</label><select name="smtp_security">
+      {% for k, l in [('starttls','STARTTLS (587)'),('ssl','SSL/TLS (465)'),('none','Ninguna (25)')] %}<option value="{{ k }}" {{ 'selected' if (v.smtp_security or 'starttls')==k }}>{{ l }}</option>{% endfor %}</select></div>
+    <div class="field"><label>Usuario</label><input name="smtp_user" value="{{ v.smtp_user }}" autocomplete="off"></div>
+    <div class="field"><label>Contraseña</label><input name="smtp_password" type="password" placeholder="{{ '•••••••• (guardada)' if v.smtp_password else '' }}" autocomplete="new-password">
+      <div class="hint">Déjala vacía para conservar la actual.</div></div>
+    <div class="field"><label>Remitente</label><input name="smtp_from" value="{{ v.smtp_from }}" placeholder="netvuln@midominio.es"></div>
+    <div class="field"><label>Enviar avisos a</label><input name="email_to" value="{{ v.email_to }}" placeholder="yo@empresa.es, soporte@empresa.es"></div>
+    <div class="field"><label>Avisar a partir de gravedad</label><select name="email_min_severity">
+      {% for s in ['CRITICAL','HIGH','MEDIUM','LOW'] %}<option value="{{ s }}" {{ 'selected' if (v.email_min_severity or 'HIGH')==s }}>{{ s|sev }}</option>{% endfor %}</select>
+      <div class="hint">Las explotadas activamente (KEV) se avisan siempre.</div></div>
+  </div>
+  <div class="actions" style="margin-top:16px">
+    <button class="btn primary" name="action" value="save">Guardar ajustes</button>
+    <button class="btn" name="action" value="test_email">Enviar email de prueba</button>
+  </div>
+</form>
+
+<h2>Productos vigilados</h2>
+<div class="tbl"><table>
+  <tr><th>Producto CPE</th><th>Dispositivos</th><th>CVEs en caché</th><th>Última descarga</th><th>Error</th></tr>
+  {% for p in products %}
+  <tr><td class="mono">{{ p.vendor }}:{{ p.product }}</td><td>{{ p.n_devices }}</td><td>{{ p.n_cves }}</td>
+    <td class="small">{{ (p.last_sync|dt ~ ' UTC') if p.last_sync else 'pendiente' }}</td><td class="small" style="color:var(--err)">{{ p.last_error or '' }}</td></tr>
+  {% else %}<tr><td colspan="5" class="empty">Sin productos todavía.</td></tr>{% endfor %}
+</table></div>
+
+<h2>Historial de sincronización</h2>
+<div class="tbl"><table>
+  <tr><th>Inicio (UTC)</th><th>Estado</th><th>Detalle</th></tr>
+  {% for l in logs %}
+  <tr><td class="small" style="white-space:nowrap">{{ l.started|dt }}</td>
+    <td><span class="badge {{ 'b-ok' if l.status=='ok' else ('b-grey' if l.status=='en curso' else 'b-warn') }}">{{ l.status }}</span></td>
+    <td class="small">{{ l.message }}</td></tr>
+  {% else %}<tr><td colspan="3" class="empty">Sin sincronizaciones.</td></tr>{% endfor %}
+</table></div>
+{% endblock %}

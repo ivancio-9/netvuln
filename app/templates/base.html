@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}NetVuln{% endblock %} · NetVuln</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+{% if current_user %}
+<aside class="side">
+  <div class="brand">Net<span>Vuln</span></div>
+  {% set ep = request.endpoint or '' %}
+  <nav>
+    <a href="{{ url_for('main.dashboard') }}" class="{{ 'on' if ep=='main.dashboard' }}">Panel</a>
+    <a href="{{ url_for('main.devices') }}" class="{{ 'on' if ep.startswith('main.device') }}">Dispositivos</a>
+    <a href="{{ url_for('main.cves') }}" class="{{ 'on' if ep.startswith('main.cve') }}">CVEs</a>
+    <a href="{{ url_for('main.clients') }}" class="{{ 'on' if ep=='main.clients' }}">Clientes</a>
+    <a href="{{ url_for('main.import_csv') }}" class="{{ 'on' if ep=='main.import_csv' }}">Importar CSV</a>
+    {% if current_user.is_admin %}
+    <a href="{{ url_for('main.settings') }}" class="{{ 'on' if ep=='main.settings' }}">Ajustes</a>
+    <a href="{{ url_for('main.users') }}" class="{{ 'on' if ep=='main.users' }}">Usuarios</a>
+    {% endif %}
+  </nav>
+  <div class="grow"></div>
+  {% if sync_running %}<div class="small" style="padding:10px;color:#93c5fd"><span class="spin"></span>Sincronizando CVEs…</div>{% endif %}
+  <div class="me">
+    <a href="{{ url_for('main.profile') }}" style="color:#c5cedb">{{ current_user.username }}</a> ·
+    <form method="post" action="{{ url_for('main.logout') }}" class="inline">
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}"><button>Salir</button>
+    </form>
+  </div>
+</aside>
+{% endif %}
+<main>
+  {% for cat, msg in get_flashed_messages(with_categories=true) %}
+  <div class="flash {{ cat }}">{{ msg }}</div>
+  {% endfor %}
+  {% block content %}{% endblock %}
+</main>
+{% if sync_running %}
+<script>
+// Refresca la página cuando termina la sincronización
+const iv = setInterval(async () => {
+  try { const r = await fetch("{{ url_for('main.api_status') }}"); const j = await r.json();
+        if (!j.running) { clearInterval(iv); location.reload(); } } catch (e) {}
+}, 8000);
+</script>
+{% endif %}
+{% block scripts %}{% endblock %}
+</body>
+</html>

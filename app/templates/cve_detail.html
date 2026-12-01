@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{% from "_macros.html" import sev, enter %}
+{% block title %}{{ c.id }}{% endblock %}
+{% block content %}
+<div class="head">
+  <div>
+    <h1 class="mono">{{ c.id }}</h1>
+    <p class="sub">{{ sev(c.severity, c.cvss) }} {% if c.kev_added %}<span class="badge b-kev">Explotada activamente (CISA KEV)</span>{% endif %}
+      · Publicada {{ c.published|date }} · Modificada {{ c.last_modified|date }} · {{ c.vuln_status }}</p>
+  </div>
+  <div class="actions"><a class="btn" href="https://nvd.nist.gov/vuln/detail/{{ c.id }}" target="_blank" rel="noopener">Ver en NVD ↗</a></div>
+</div>
+<div class="cols">
+  <div>
+    <div class="card">
+      <p style="margin-top:0">{{ c.description }}</p>
+      {% if c.vector %}<p class="small mono">{{ c.vector }}</p>{% endif %}
+      {% if c.kev_added %}
+      <div class="banner" style="margin:10px 0 0">CISA la incluyó en el catálogo KEV el {{ c.kev_added }}{% if c.kev_due %} (plazo federal de corrección: {{ c.kev_due }}){% endif %}.
+        {% if c.ransomware == 'Known' %}<b>Usada en campañas de ransomware.</b>{% endif %}</div>
+      {% endif %}
+    </div>
+    <div class="card">
+      <b>Versiones afectadas según el NVD</b>
+      <table style="margin-top:8px">
+        {% for r in ranges %}<tr><td class="mono small">{{ r.product }}</td><td class="mono small">{{ r.versions }}</td></tr>{% endfor %}
+      </table>
+    </div>
+    {% if refs %}
+    <div class="card"><b>Referencias</b>
+      <ul class="small" style="padding-left:18px;word-break:break-all">{% for u in refs[:15] %}<li><a href="{{ u }}" target="_blank" rel="noopener">{{ u }}</a></li>{% endfor %}</ul>
+    </div>
+    {% endif %}
+  </div>
+  <div>
+    <h2 style="margin-top:0">Dispositivos afectados</h2>
+    {% if devices %}
+    <div class="tbl"><table>
+      <tr><th>Cliente</th><th>Dispositivo</th><th>Versión</th><th>Estado</th><th></th></tr>
+      {% for d in devices %}
+      <tr>
+        <td>{{ d.client or '—' }}</td>
+        <td><a href="{{ url_for('main.device_detail', device_id=d.id) }}"><b>{{ d.name }}</b></a><div class="small">{{ d.vendor }} {{ d.model }}</div></td>
+        <td class="mono">{{ d.version }}</td>
+        <td><span class="badge {{ {'abierta':'b-HIGH','aceptada':'b-grey','resuelta':'b-ok'}[d.status] }}">{{ d.status }}</span>
+          {% if d.confidence=='revisar' %}<span class="badge b-warn">revisar</span>{% endif %}
+          {% if d.note %}<div class="small">{{ d.note }}</div>{% endif %}</td>
+        <td>{{ enter(d) }}</td>
+      </tr>
+      {% endfor %}
+    </table></div>
+    {% else %}<div class="card empty">Ningún dispositivo afectado.</div>{% endif %}
+  </div>
+</div>
+{% endblock %}

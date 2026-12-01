@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block title %}Usuarios{% endblock %}
+{% block content %}
+<div class="head"><div><h1>Usuarios</h1><p class="sub">Todos los usuarios ven todos los clientes. Sólo los administradores cambian ajustes y usuarios.</p></div></div>
+<form method="post" class="card" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="action" value="create">
+  <input name="username" placeholder="Usuario" required>
+  <input name="password" type="password" placeholder="Contraseña (8+)" required autocomplete="new-password">
+  <label class="small"><input type="checkbox" name="is_admin" value="1"> Administrador</label>
+  <button class="btn primary">Crear usuario</button>
+</form>
+<div class="tbl"><table>
+  <tr><th>Usuario</th><th>Rol</th><th>Alta</th><th></th></tr>
+  {% for u in users %}
+  <tr>
+    <td><b>{{ u.username }}</b></td>
+    <td>{{ 'Administrador' if u.is_admin else 'Técnico' }}</td>
+    <td class="small">{{ u.created_at|date }}</td>
+    <td>
+      {% if u.id != current_user.id %}
+      <form method="post" class="inline"><input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="id" value="{{ u.id }}">
+        <button class="btn sm" name="action" value="toggle_admin">{{ 'Quitar admin' if u.is_admin else 'Hacer admin' }}</button>
+        <button class="btn sm danger" name="action" value="delete" onclick="return confirm('¿Eliminar {{ u.username }}?')">Eliminar</button>
+      </form>
+      {% endif %}
+      <form method="post" class="inline" onsubmit="const p=prompt('Nueva contraseña para {{ u.username }} (8+):'); if(!p) return false; this.password.value=p;">
+        <input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="id" value="{{ u.id }}"><input type="hidden" name="password">
+        <button class="btn sm" name="action" value="reset">Cambiar contraseña</button>
+      </form>
+    </td>
+  </tr>
+  {% endfor %}
+</table></div>
+{% endblock %}

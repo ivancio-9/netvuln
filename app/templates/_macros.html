@@ -1,0 +1,26 @@
+{% macro sev(severity, score=None) -%}
+<span class="badge b-{{ severity or '' }}">{{ severity|sev }}{% if score %} {{ '%.1f'|format(score) }}{% endif %}</span>
+{%- endmacro %}
+
+{% macro counts(d) -%}
+<span class="counts">
+{% if d.crit %}<span class="badge b-CRITICAL" title="Críticas">{{ d.crit }}</span>{% endif %}
+{% if d.high %}<span class="badge b-HIGH" title="Altas">{{ d.high }}</span>{% endif %}
+{% if d.med %}<span class="badge b-MEDIUM" title="Medias">{{ d.med }}</span>{% endif %}
+{% if d.low %}<span class="badge b-LOW" title="Bajas / sin puntuar">{{ d.low }}</span>{% endif %}
+{% if d.kev %}<span class="badge b-kev" title="Explotadas activamente (CISA KEV)">KEV {{ d.kev }}</span>{% endif %}
+</span>
+{%- endmacro %}
+
+{% macro device_state(d) -%}
+{% if not d.cpe_vendor %}<span class="badge b-warn" title="Asigna el producto CPE para poder cruzarlo">Sin CPE</span>
+{% elif not d.version %}<span class="badge b-warn">Sin versión</span>
+{% elif not d.product_sync %}<span class="badge b-grey" title="Pendiente de descargar CVEs">Pendiente</span>
+{% elif d.open_count %}{{ counts(d) }}
+{% else %}<span class="badge b-ok">Sin CVE conocidas</span>{% endif %}
+{%- endmacro %}
+
+{% macro enter(d) -%}
+{% set url = d.mgmt_url or ('https://' ~ d.ip if d.ip else '') %}
+{% if url %}<a class="btn sm go" href="{{ url }}" target="_blank" rel="noopener">Entrar ↗</a>{% endif %}
+{%- endmacro %}
