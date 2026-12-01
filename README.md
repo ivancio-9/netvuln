@@ -20,6 +20,8 @@ Te dice qué equipo está afectado, con un botón para entrar a gestionarlo y ot
 - **Al actualizar** un equipo, escribe la versión nueva: las CVEs que ya no aplican pasan a «resueltas» al momento.
 - **Aceptar riesgo** con un motivo (p. ej. «SSL-VPN desactivada») para que deje de contar como pendiente.
 - **Avisos por email** cuando una sincronización encuentra CVEs nuevas que afectan a tus equipos (a partir de la gravedad que elijas; las KEV siempre).
+  En *Clientes* eliges quién recibe los avisos de cada cliente (sólo los suyos); en *Ajustes*, «Recibir todos los avisos» recibe los de todos.
+  Cada persona recibe un único email con todo lo que le toca.
 - **Varios usuarios** (administradores y técnicos), exportación a CSV.
 
 ## Instalación en Portainer

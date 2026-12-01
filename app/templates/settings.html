@@ -35,7 +35,8 @@
     <div class="field"><label>Contraseña</label><input name="smtp_password" type="password" placeholder="{{ '•••••••• (guardada)' if v.smtp_password else '' }}" autocomplete="new-password">
       <div class="hint">Déjala vacía para conservar la actual.</div></div>
     <div class="field"><label>Remitente</label><input name="smtp_from" value="{{ v.smtp_from }}" placeholder="netvuln@midominio.es"></div>
-    <div class="field"><label>Enviar avisos a</label><input name="email_to" value="{{ v.email_to }}" placeholder="yo@empresa.es, soporte@empresa.es"></div>
+    <div class="field"><label>Recibir todos los avisos</label><input name="email_to" value="{{ v.email_to }}" placeholder="yo@empresa.es, soporte@empresa.es">
+      <div class="hint">Reciben los de todos los clientes. Los destinatarios de cada cliente se ponen en <a href="{{ url_for('main.clients') }}">Clientes</a>.</div></div>
     <div class="field"><label>Avisar a partir de gravedad</label><select name="email_min_severity">
       {% for s in ['CRITICAL','HIGH','MEDIUM','LOW'] %}<option value="{{ s }}" {{ 'selected' if (v.email_min_severity or 'HIGH')==s }}>{{ s|sev }}</option>{% endfor %}</select>
       <div class="hint">Las explotadas activamente (KEV) se avisan siempre.</div></div>

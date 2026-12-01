@@ -520,16 +520,31 @@ def clients():
     if request.method == "POST":
         name = request.form.get("name", "").strip()
         cid = request.form.get("id", type=int)
+        emails, bad = notify.parse_emails(request.form.get("emails", ""))
         if request.form.get("delete") and cid:
             db.execute("DELETE FROM clients WHERE id=?", (cid,))
             flash("Cliente eliminado (sus dispositivos quedan sin cliente).", "ok")
+        elif request.form.get("test") and cid:
+            row = db.execute("SELECT * FROM clients WHERE id=?", (cid,)).fetchone()
+            to, _ = notify.parse_emails(row["emails"] if row else "")
+            if not to:
+                flash("Este cliente no tiene destinatarios guardados.", "warn")
+            else:
+                try:
+                    notify.send_test(to)
+                    flash(f"Email de prueba enviado a {', '.join(to)}.", "ok")
+                except Exception as e:  # noqa: BLE001
+                    flash(f"No se pudo enviar: {e}", "error")
+        elif bad:
+            flash(f"Revisa estas direcciones, no parecen válidas: {', '.join(bad)}", "error")
         elif name:
             try:
                 if cid:
-                    db.execute("UPDATE clients SET name=?, notes=? WHERE id=?",
-                               (name, request.form.get("notes", ""), cid))
+                    db.execute("UPDATE clients SET name=?, notes=?, emails=? WHERE id=?",
+                               (name, request.form.get("notes", ""), ", ".join(emails), cid))
                 else:
-                    db.execute("INSERT INTO clients(name, notes) VALUES(?,?)", (name, request.form.get("notes", "")))
+                    db.execute("INSERT INTO clients(name, notes, emails) VALUES(?,?,?)",
+                               (name, request.form.get("notes", ""), ", ".join(emails)))
                 flash("Cliente guardado.", "ok")
             except Exception:  # noqa: BLE001
                 flash("Ya existe un cliente con ese nombre.", "error")
@@ -542,7 +557,9 @@ def clients():
            FROM clients cl LEFT JOIN devices d ON d.client_id=cl.id
            LEFT JOIN findings f ON f.device_id=d.id LEFT JOIN cves c ON c.id=f.cve_id
            GROUP BY cl.id ORDER BY cl.name COLLATE NOCASE""").fetchall()
-    return render_template("clients.html", clients=rows)
+    return render_template("clients.html", clients=rows, smtp_ok=notify.smtp_configured(),
+                           global_to=", ".join(notify.parse_emails(get_setting("email_to"))[0]),
+                           min_sev=get_setting("email_min_severity", "HIGH"))
 
 
 # ---------------------------------------------------------------- importar / exportar
@@ -727,6 +744,10 @@ def settings():
     if request.method == "POST":
         action = request.form.get("action")
         if action == "save":
+            _, bad = notify.parse_emails(request.form.get("email_to", ""))
+            if bad:
+                flash(f"Revisa estas direcciones, no parecen válidas: {', '.join(bad)}", "error")
+                return redirect(url_for("main.settings"))
             old_mode = nvd.full_mode()
             for k in SETTING_KEYS:
                 if k == "smtp_password" and not request.form.get(k):
@@ -737,10 +758,12 @@ def settings():
                 nvd.sync_in_background(reason="descarga de la base completa")
                 flash("Empieza la descarga de la base completa de CVEs en segundo plano.", "ok")
         elif action == "test_email":
+            to, _ = notify.parse_emails(get_setting("email_to"))
             try:
-                notify.send_email("[NetVuln] Prueba de correo", "<p>El envío de avisos funciona.</p>",
-                                  "El envío de avisos funciona.")
-                flash("Email de prueba enviado.", "ok")
+                if not to:
+                    raise RuntimeError("rellena «Recibir todos los avisos» o prueba desde Clientes")
+                notify.send_test(to)
+                flash(f"Email de prueba enviado a {', '.join(to)}.", "ok")
             except Exception as e:  # noqa: BLE001
                 flash(f"No se pudo enviar: {e}", "error")
         elif action == "sync":

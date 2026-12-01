@@ -21,7 +21,8 @@ CREATE TABLE IF NOT EXISTS users (
 CREATE TABLE IF NOT EXISTS clients (
     id INTEGER PRIMARY KEY,
     name TEXT UNIQUE NOT NULL,
-    notes TEXT DEFAULT ''
+    notes TEXT DEFAULT '',
+    emails TEXT DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS products (
     id INTEGER PRIMARY KEY,
@@ -141,6 +142,11 @@ def init_db():
     conn = get_db()
     conn.executescript(SCHEMA)
     conn.commit()
+    # Migración: columna de destinatarios por cliente
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(clients)")}
+    if "emails" not in cols:
+        conn.execute("ALTER TABLE clients ADD COLUMN emails TEXT DEFAULT ''")
+        conn.commit()
     # Migración: versiones anteriores no tenían el índice cve_cpes
     has_cves = conn.execute("SELECT 1 FROM cves LIMIT 1").fetchone()
     has_idx = conn.execute("SELECT 1 FROM cve_cpes LIMIT 1").fetchone()

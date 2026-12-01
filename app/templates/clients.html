@@ -1,30 +1,40 @@
 {% extends "base.html" %}
 {% block title %}Clientes{% endblock %}
 {% block content %}
-<div class="head"><div><h1>Clientes</h1><p class="sub">Agrupa los dispositivos por cliente o sede.</p></div></div>
+<div class="head"><div><h1>Clientes</h1><p class="sub">Agrupa los dispositivos por cliente y elige quién recibe los avisos de CVEs nuevas de cada uno.</p></div></div>
+{% if not smtp_ok %}<div class="banner">El correo aún no está configurado: rellena el servidor SMTP en <a href="{{ url_for('main.settings') }}">Ajustes</a>.</div>{% endif %}
+<div class="banner info">Cada destinatario recibe sólo los avisos de su cliente (gravedad {{ min_sev|sev|lower }} o superior, y las explotadas siempre).
+  {% if global_to %}Además, <b>{{ global_to }}</b> recibe los de todos los clientes.{% endif %}</div>
 <form method="post" class="card" style="display:flex;gap:8px;flex-wrap:wrap">
   <input type="hidden" name="csrf" value="{{ csrf_token() }}">
   <input name="name" placeholder="Nombre del cliente" required>
+  <input name="emails" placeholder="Emails de avisos (separados por comas)" style="flex:1;min-width:240px">
   <input name="notes" placeholder="Notas (contacto, contrato…)" style="flex:1">
   <button class="btn primary">Añadir cliente</button>
 </form>
 {% if clients %}
 <div class="tbl"><table>
-  <tr><th>Cliente</th><th>Dispositivos</th><th>Afectados</th><th>CVE críticas</th><th>Notas</th><th></th></tr>
+  <tr><th>Cliente</th><th>Avisos por email a</th><th>Dispositivos</th><th>Afectados</th><th>CVE críticas</th><th>Notas</th><th></th></tr>
   {% for c in clients %}
   <tr>
     <td><b>{{ c.name }}</b></td>
+    <td class="small">{% if c.emails %}{{ c.emails }}{% else %}<span style="color:var(--muted)">— {{ 'sólo los avisos generales' if global_to else 'nadie' }}</span>{% endif %}</td>
     <td><a href="{{ url_for('main.devices', cliente=c.id) }}">{{ c.n_devices }}</a></td>
     <td>{% if c.n_affected %}<a href="{{ url_for('main.dashboard', cliente=c.id) }}"><span class="badge b-HIGH">{{ c.n_affected }}</span></a>{% else %}0{% endif %}</td>
     <td>{% if c.n_crit %}<span class="badge b-CRITICAL">{{ c.n_crit }}</span>{% else %}0{% endif %}</td>
     <td class="small">{{ c.notes }}</td>
     <td style="white-space:nowrap">
       <details><summary class="small">Editar</summary>
-        <form method="post" style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap">
+        <form method="post" style="display:grid;gap:6px;margin-top:6px;min-width:300px">
           <input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="id" value="{{ c.id }}">
-          <input name="name" value="{{ c.name }}"><input name="notes" value="{{ c.notes }}">
-          <button class="btn sm">Guardar</button>
-          <button class="btn sm danger" name="delete" value="1" onclick="return confirm('¿Eliminar el cliente? Sus dispositivos se conservan sin cliente.')">Eliminar</button>
+          <input name="name" value="{{ c.name }}" placeholder="Nombre">
+          <input name="emails" value="{{ c.emails or '' }}" placeholder="Emails de avisos (separados por comas)">
+          <input name="notes" value="{{ c.notes }}" placeholder="Notas">
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <button class="btn sm primary">Guardar</button>
+            {% if c.emails %}<button class="btn sm" name="test" value="1">Enviar prueba</button>{% endif %}
+            <button class="btn sm danger" name="delete" value="1" onclick="return confirm('¿Eliminar el cliente? Sus dispositivos se conservan sin cliente.')">Eliminar</button>
+          </div>
         </form>
       </details>
     </td>

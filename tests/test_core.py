@@ -126,21 +126,45 @@ def run():
                 "/exportar/dispositivos.csv", "/exportar/hallazgos.csv", "/plantilla.csv", "/api/estado"]:
         assert cl.get(url).status_code == 200, url
 
-    # --- CVE nueva en actualización incremental -> email (y no en la descarga inicial)
+    # --- CVE nueva en actualización incremental -> email por cliente (y no en la descarga inicial)
     sent = []
-    notify.send_email = lambda s, h, t: sent.append(s)
+    notify.send_email = lambda subject, html, text, to=None: sent.append((tuple(to), subject, text))
     with app.app_context():
         dbmod.set_setting("smtp_host", "smtp.test")
-        dbmod.set_setting("email_to", "yo@test")
+        dbmod.set_setting("email_to", "yo@test.es")
+    ruiz = db.execute("SELECT id FROM clients WHERE name='Transportes Ruiz'").fetchone()[0]
+    sol = db.execute("SELECT id FROM clients WHERE name='Clínica Dental Sol'").fetchone()[0]
+    r = cl.post("/clientes", data={"csrf": csrf, "id": ruiz, "name": "Transportes Ruiz",
+                                   "emails": "it@ruiz.es; jefe@ruiz.es,yo@test.es", "notes": ""})
+    assert db.execute("SELECT emails FROM clients WHERE id=?", (ruiz,)).fetchone()[0] == "it@ruiz.es, jefe@ruiz.es, yo@test.es"
+    r = cl.post("/clientes", data={"csrf": csrf, "id": sol, "name": "Clínica Dental Sol", "emails": "mal@", "notes": ""},
+                follow_redirects=True)
+    assert "no parecen válidas: mal@" in r.get_data(as_text=True)
+    cl.post("/clientes", data={"csrf": csrf, "id": sol, "name": "Clínica Dental Sol", "emails": "admin@clinicasol.es"})
     fake_nvd.INCREMENTAL.append(fake_nvd.cve(
         "CVE-2026-99999", 8.8, "HIGH", "Nueva CVE de prueba en RouterOS.",
         [{"nodes": [{"operator": "OR", "negate": False, "cpeMatch": [
             fake_nvd.cm("cpe:2.3:o:mikrotik:routeros:*:*:*:*:*:*:*:*", versionEndExcluding="7.0")]}]}]))
-    r = cl.post(f"/dispositivos/{dev['RT-Mikrotik']['id']}/comprobar", data={"csrf": csrf})
+    fake_nvd.INCREMENTAL.append(fake_nvd.cve(
+        "CVE-2026-88888", 9.1, "CRITICAL", "Nueva CVE de prueba en Hikvision.",
+        [{"nodes": [{"operator": "OR", "negate": False, "cpeMatch": [
+            fake_nvd.cm("cpe:2.3:o:hikvision:ds-2cd2x43g0_firmware:*:*:*:*:*:*:*:*", versionEndExcluding="9")]}]}]))
+    cl.post(f"/dispositivos/{dev['RT-Mikrotik']['id']}/comprobar", data={"csrf": csrf})
     wait_sync()
     assert "CVE-2026-99999" in open_cves("RT-Mikrotik")
-    assert len(sent) == 1 and "1 CVE nuevas" in sent[0], sent
-    print("comprobar ahora + email de CVE nueva OK")
+    by_to = {t[0][0]: t for t in sent}
+    assert set(by_to) == {"yo@test.es", "it@ruiz.es", "jefe@ruiz.es", "admin@clinicasol.es"}, list(by_to)
+    assert len(sent) == 4, "cada persona recibe un solo email aunque esté en dos sitios"
+    assert "CVE-2026-99999" in by_to["it@ruiz.es"][2] and "CVE-2026-88888" not in by_to["it@ruiz.es"][2]
+    assert "CVE-2026-88888" in by_to["admin@clinicasol.es"][2] and "CVE-2026-99999" not in by_to["admin@clinicasol.es"][2]
+    assert "CVE-2026-99999" in by_to["yo@test.es"][2] and "CVE-2026-88888" in by_to["yo@test.es"][2]
+    assert "de Transportes Ruiz" in by_to["it@ruiz.es"][1] and "2 clientes" in by_to["yo@test.es"][1]
+    sent.clear()
+    print(nvd.run_sync(reason="test"))
+    assert not sent, "no se repiten avisos ya enviados"
+    r = cl.post("/clientes", data={"csrf": csrf, "id": ruiz, "test": "1", "name": "x"}, follow_redirects=True)
+    assert "Email de prueba enviado a it@ruiz.es, jefe@ruiz.es, yo@test.es" in r.get_data(as_text=True)
+    print("emails por cliente OK")
 
     # --- modo por producto sigue funcionando
     with app.app_context():
