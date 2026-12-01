@@ -16,7 +16,7 @@
     <a href="{{ url_for('main.devices') }}" class="{{ 'on' if ep.startswith('main.device') }}">Dispositivos</a>
     <a href="{{ url_for('main.cves') }}" class="{{ 'on' if ep.startswith('main.cve') }}">CVEs</a>
     <a href="{{ url_for('main.clients') }}" class="{{ 'on' if ep=='main.clients' }}">Clientes</a>
-    <a href="{{ url_for('main.import_csv') }}" class="{{ 'on' if ep=='main.import_csv' }}">Importar CSV</a>
+    {% if can_edit %}<a href="{{ url_for('main.import_csv') }}" class="{{ 'on' if ep=='main.import_csv' }}">Importar CSV</a>{% endif %}
     {% if current_user.is_admin %}
     <a href="{{ url_for('main.settings') }}" class="{{ 'on' if ep=='main.settings' }}">Ajustes</a>
     <a href="{{ url_for('main.users') }}" class="{{ 'on' if ep=='main.users' }}">Usuarios</a>

@@ -84,3 +84,7 @@ dl.kv dt{color:var(--muted)} dl.kv dd{margin:0}
 details summary{cursor:pointer;color:var(--accent)}
 .spin{display:inline-block;width:10px;height:10px;border:2px solid #93c5fd;border-top-color:transparent;border-radius:50%;animation:s 1s linear infinite;margin-right:6px}
 @keyframes s{to{transform:rotate(360deg)}}
+
+details.inline{display:inline-block}
+details.inline>summary{list-style:none}
+details.inline>summary::-webkit-details-marker{display:none}

@@ -1,34 +1,70 @@
 {% extends "base.html" %}
 {% block title %}Usuarios{% endblock %}
+{% macro client_picker(selected, role) %}
+<div class="clients-pick" {% if role=='admin' %}style="display:none"{% endif %}>
+  <div class="small" style="margin-bottom:4px">Clientes a los que tiene acceso:</div>
+  <div style="display:flex;flex-wrap:wrap;gap:4px 14px">
+  {% for c in all_clients %}
+    <label class="small"><input type="checkbox" name="clients" value="{{ c.id }}" {{ 'checked' if c.id in selected }}> {{ c.name }}</label>
+  {% else %}<span class="small">Aún no hay clientes: créalos en <a href="{{ url_for('main.clients') }}">Clientes</a>.</span>{% endfor %}
+  </div>
+</div>
+{% endmacro %}
 {% block content %}
-<div class="head"><div><h1>Usuarios</h1><p class="sub">Todos los usuarios ven todos los clientes. Sólo los administradores cambian ajustes y usuarios.</p></div></div>
-<form method="post" class="card" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+<div class="head"><div><h1>Usuarios</h1>
+<p class="sub"><b>Administrador</b>: todo. <b>Técnico</b>: ve y gestiona los equipos de sus clientes (alta, versiones, riesgos, importar).
+<b>Solo lectura</b>: ve y exporta a Excel sus clientes; pensado para dar acceso al propio cliente.</p></div></div>
+
+<form method="post" class="card role-form">
   <input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="action" value="create">
-  <input name="username" placeholder="Usuario" required>
-  <input name="password" type="password" placeholder="Contraseña (8+)" required autocomplete="new-password">
-  <label class="small"><input type="checkbox" name="is_admin" value="1"> Administrador</label>
-  <button class="btn primary">Crear usuario</button>
+  <b>Nuevo usuario</b>
+  <div style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0">
+    <input name="username" placeholder="Usuario" required autocomplete="off">
+    <input name="password" type="password" placeholder="Contraseña (8+)" required autocomplete="new-password">
+    <select name="role">{% for k, l in roles %}<option value="{{ k }}" {{ 'selected' if k=='lectura' }}>{{ l }}</option>{% endfor %}</select>
+  </div>
+  {{ client_picker([], 'lectura') }}
+  <button class="btn primary" style="margin-top:10px">Crear usuario</button>
 </form>
+
 <div class="tbl"><table>
-  <tr><th>Usuario</th><th>Rol</th><th>Alta</th><th></th></tr>
-  {% for u in users %}
+  <tr><th>Usuario</th><th>Rol</th><th>Clientes</th><th>Alta</th><th></th></tr>
+  {% for x in users %}{% set u = x.u %}
   <tr>
-    <td><b>{{ u.username }}</b></td>
-    <td>{{ 'Administrador' if u.is_admin else 'Técnico' }}</td>
+    <td><b>{{ u.username }}</b>{% if u.id == current_user.id %} <span class="small">(tú)</span>{% endif %}</td>
+    <td><span class="badge {{ {'admin':'b-kev','tecnico':'b-ok','lectura':'b-grey'}[x.role] }}">{{ dict(roles)[x.role] }}</span></td>
+    <td class="small">{% if x.role=='admin' %}Todos{% else %}{{ x.clients|map(attribute='name')|join(', ') or '— ninguno' }}{% endif %}</td>
     <td class="small">{{ u.created_at|date }}</td>
-    <td>
+    <td style="white-space:nowrap">
+      <details style="display:inline-block;vertical-align:top"><summary class="small">Editar</summary>
+        <form method="post" class="role-form" style="margin-top:8px;min-width:320px;white-space:normal">
+          <input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="id" value="{{ u.id }}">
+          <input type="hidden" name="action" value="update">
+          <select name="role" {{ 'disabled' if u.id == current_user.id }}>{% for k, l in roles %}<option value="{{ k }}" {{ 'selected' if k==x.role }}>{{ l }}</option>{% endfor %}</select>
+          {% if u.id == current_user.id %}<input type="hidden" name="role" value="admin">{% endif %}
+          <div style="margin-top:8px">{{ client_picker(x.client_ids, x.role) }}</div>
+          <button class="btn sm primary" style="margin-top:8px">Guardar</button>
+        </form>
+      </details>
+      <form method="post" class="inline" onsubmit="const p=prompt('Nueva contraseña para {{ u.username }} (8+):'); if(!p) return false; this.password.value=p;">
+        <input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="id" value="{{ u.id }}"><input type="hidden" name="password">
+        <button class="btn sm" name="action" value="reset">Contraseña</button>
+      </form>
       {% if u.id != current_user.id %}
       <form method="post" class="inline"><input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="id" value="{{ u.id }}">
-        <button class="btn sm" name="action" value="toggle_admin">{{ 'Quitar admin' if u.is_admin else 'Hacer admin' }}</button>
         <button class="btn sm danger" name="action" value="delete" onclick="return confirm('¿Eliminar {{ u.username }}?')">Eliminar</button>
       </form>
       {% endif %}
-      <form method="post" class="inline" onsubmit="const p=prompt('Nueva contraseña para {{ u.username }} (8+):'); if(!p) return false; this.password.value=p;">
-        <input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="id" value="{{ u.id }}"><input type="hidden" name="password">
-        <button class="btn sm" name="action" value="reset">Cambiar contraseña</button>
-      </form>
     </td>
   </tr>
   {% endfor %}
 </table></div>
+{% endblock %}
+{% block scripts %}
+<script>
+document.querySelectorAll('.role-form select[name=role]').forEach(sel => {
+  const upd = () => { const p = sel.form.querySelector('.clients-pick'); if (p) p.style.display = sel.value === 'admin' ? 'none' : ''; };
+  sel.addEventListener('change', upd); upd();
+});
+</script>
 {% endblock %}

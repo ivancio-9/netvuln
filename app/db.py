@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS users (
     username TEXT UNIQUE NOT NULL,
     password_hash TEXT NOT NULL,
     is_admin INTEGER NOT NULL DEFAULT 0,
+    can_edit INTEGER NOT NULL DEFAULT 1,
     email TEXT,
     created_at TEXT NOT NULL
 );
@@ -23,6 +24,11 @@ CREATE TABLE IF NOT EXISTS clients (
     name TEXT UNIQUE NOT NULL,
     notes TEXT DEFAULT '',
     emails TEXT DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS user_clients (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+    PRIMARY KEY (user_id, client_id)
 );
 CREATE TABLE IF NOT EXISTS products (
     id INTEGER PRIMARY KEY,
@@ -142,6 +148,14 @@ def init_db():
     conn = get_db()
     conn.executescript(SCHEMA)
     conn.commit()
+    # Migración: roles por usuario. Los usuarios no administradores que ya existían veían todos los
+    # clientes, así que se les asignan todos para que no pierdan acceso.
+    ucols = {r["name"] for r in conn.execute("PRAGMA table_info(users)")}
+    if "can_edit" not in ucols:
+        conn.execute("ALTER TABLE users ADD COLUMN can_edit INTEGER NOT NULL DEFAULT 1")
+        conn.execute("""INSERT OR IGNORE INTO user_clients(user_id, client_id)
+                        SELECT u.id, c.id FROM users u, clients c WHERE u.is_admin=0""")
+        conn.commit()
     # Migración: columna de destinatarios por cliente
     cols = {r["name"] for r in conn.execute("PRAGMA table_info(clients)")}
     if "emails" not in cols:

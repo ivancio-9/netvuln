@@ -22,7 +22,10 @@ Te dice qué equipo está afectado, con un botón para entrar a gestionarlo y ot
 - **Avisos por email** cuando una sincronización encuentra CVEs nuevas que afectan a tus equipos (a partir de la gravedad que elijas; las KEV siempre).
   En *Clientes* eliges quién recibe los avisos de cada cliente (sólo los suyos); en *Ajustes*, «Recibir todos los avisos» recibe los de todos.
   Cada persona recibe un único email con todo lo que le toca.
-- **Varios usuarios** (administradores y técnicos), exportación a CSV.
+- **Informe Excel** desde *Dispositivos* (respeta los filtros, p. ej. un cliente) o desde *Clientes*: resumen,
+  dispositivos con su versión y estado, CVE pendientes y riesgos aceptados. También exportación CSV.
+- **Usuarios con roles**: *Administrador* (todo), *Técnico* (gestiona los equipos de los clientes asignados)
+  y *Solo lectura* (ve y exporta sus clientes; pensado para dar acceso al propio cliente).
 
 ## Instalación en Portainer
 
@@ -68,7 +71,6 @@ Si marcas «actualizar existentes», volver a importar el mismo CSV con versione
 - Depende de que el NVD haya **analizado** la CVE (asignado CPEs). Las CVEs recién publicadas pueden tardar días en tener
   esa información y hasta entonces no aparecen. Para equipos críticos, sigue también los avisos (PSIRT) del fabricante.
 - El cruce es tan bueno como el CPE y la versión que pongas. Si el fabricante usa formatos raros de versión, revisa el rango en la ficha de la CVE.
-- Todos los usuarios ven todos los clientes.
 
 ## Desarrollo
 

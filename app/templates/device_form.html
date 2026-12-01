@@ -10,9 +10,9 @@
   <div class="grid">
     <div class="field"><label>Nombre *</label><input name="name" value="{{ d.name or '' }}" required placeholder="FW-Oficina-Madrid"></div>
     <div class="field"><label>Cliente</label>
-      <select name="client_id"><option value="">— Sin cliente —</option>
+      <select name="client_id" {{ '' if is_admin else 'required' }}>{% if is_admin %}<option value="">— Sin cliente —</option>{% endif %}
         {% for c in clients %}<option value="{{ c.id }}" {{ 'selected' if c.id==d.client_id }}>{{ c.name }}</option>{% endfor %}</select>
-      <input name="new_client" placeholder="…o escribe uno nuevo" style="margin-top:6px">
+      {% if is_admin %}<input name="new_client" placeholder="…o escribe uno nuevo" style="margin-top:6px">{% endif %}
     </div>
     <div class="field"><label>Tipo</label>
       <select name="type">{% for t, l in types %}<option value="{{ t }}" {{ 'selected' if t==d.type }}>{{ l }}</option>{% endfor %}</select></div>

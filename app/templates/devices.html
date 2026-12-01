@@ -5,10 +5,15 @@
 <div class="head">
   <div><h1>Dispositivos</h1><p class="sub">{{ devices|length }} dispositivo(s)</p></div>
   <div class="actions">
-    <a class="btn" href="{{ url_for('main.export_devices') }}">Exportar CSV</a>
-    <a class="btn" href="{{ url_for('main.export_findings') }}">Exportar CVEs afectadas</a>
+    <a class="btn go" href="{{ url_for('main.export_xlsx', **export_args) }}" title="Informe con los filtros actuales: dispositivos, versiones, CVE pendientes y riesgos aceptados">⬇ Exportar a Excel</a>
+    <details class="inline" style="position:relative"><summary class="btn">CSV ▾</summary>
+      <div class="card" style="position:absolute;right:0;z-index:5;margin-top:4px;white-space:nowrap;padding:8px 12px">
+        <a href="{{ url_for('main.export_devices', **export_args) }}">Dispositivos (CSV)</a><br>
+        <a href="{{ url_for('main.export_findings') }}">CVEs afectadas (CSV)</a></div></details>
+    {% if can_edit %}
     <a class="btn" href="{{ url_for('main.import_csv') }}">Importar CSV</a>
     <a class="btn primary" href="{{ url_for('main.device_new', cliente=f.cliente or '') }}">+ Dispositivo</a>
+    {% endif %}
   </div>
 </div>
 <form class="filters" method="get">
@@ -37,7 +42,7 @@
     <td class="mono">{{ d.version or '—' }}</td>
     <td class="mono">{{ d.ip }}</td>
     <td>{{ device_state(d) }}</td>
-    <td style="white-space:nowrap">{{ enter(d) }} <a class="btn sm" href="{{ url_for('main.device_edit', device_id=d.id) }}">Editar</a></td>
+    <td style="white-space:nowrap">{{ enter(d) }}{% if can_edit %} <a class="btn sm" href="{{ url_for('main.device_edit', device_id=d.id) }}">Editar</a>{% endif %}</td>
   </tr>
   {% endfor %}
 </table></div>

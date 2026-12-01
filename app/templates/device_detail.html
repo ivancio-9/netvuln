@@ -9,11 +9,13 @@
   </div>
   <div class="actions">
     {{ enter(d) }}
+    {% if can_edit %}
     <form method="post" action="{{ url_for('main.device_check', device_id=d.id) }}" class="inline">
       <input type="hidden" name="csrf" value="{{ csrf_token() }}">
       <button class="btn" title="Vuelve a cruzarlo con las CVEs y busca publicaciones nuevas en el NVD">Comprobar CVEs ahora</button>
     </form>
     <a class="btn" href="{{ url_for('main.device_edit', device_id=d.id) }}">Editar</a>
+    {% endif %}
   </div>
 </div>
 
@@ -32,6 +34,7 @@
       </dl>
       {% if d.notes %}<p class="small" style="white-space:pre-wrap;margin-top:12px">{{ d.notes }}</p>{% endif %}
     </div>
+    {% if can_edit %}
     <div class="card">
       <b>¿Lo has actualizado?</b>
       <p class="small" style="margin:4px 0 10px">Indica la nueva versión y se recalculan las CVEs al momento.</p>
@@ -41,7 +44,8 @@
         <button class="btn primary">Guardar versión</button>
       </form>
     </div>
-    {% if not d.cpe_vendor %}<div class="banner">Este equipo no tiene producto CPE: <a href="{{ url_for('main.device_edit', device_id=d.id) }}">asígnalo</a> para buscar sus CVEs.</div>{% endif %}
+    {% endif %}
+    {% if not d.cpe_vendor %}<div class="banner">Este equipo no tiene producto CPE{% if can_edit %}: <a href="{{ url_for('main.device_edit', device_id=d.id) }}">asígnalo</a> para buscar sus CVEs{% else %}, así que aún no se puede comprobar{% endif %}.</div>{% endif %}
   </div>
 
   <div>
@@ -67,7 +71,8 @@
           {% if f.status=='resuelta' %}<div class="small">Resuelta el {{ f.resolved_at|date }}</div>{% endif %}
         </td>
         <td style="white-space:nowrap">
-          {% if f.status=='abierta' %}
+          {% if not can_edit %}
+          {% elif f.status=='abierta' %}
           <form method="post" action="{{ url_for('main.finding_status', finding_id=f.id) }}" class="inline"
                 onsubmit="const n=prompt('Motivo para aceptar el riesgo (p.ej. servicio no expuesto):'); if(n===null) return false; this.note.value=n;">
             <input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="note">

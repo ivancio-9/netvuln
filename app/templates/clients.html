@@ -1,7 +1,8 @@
 {% extends "base.html" %}
 {% block title %}Clientes{% endblock %}
 {% block content %}
-<div class="head"><div><h1>Clientes</h1><p class="sub">Agrupa los dispositivos por cliente y elige quién recibe los avisos de CVEs nuevas de cada uno.</p></div></div>
+<div class="head"><div><h1>Clientes</h1><p class="sub">{% if is_admin %}Agrupa los dispositivos por cliente y elige quién recibe los avisos de CVEs nuevas de cada uno.{% else %}Clientes a los que tienes acceso.{% endif %}</p></div></div>
+{% if is_admin %}
 {% if not smtp_ok %}<div class="banner">El correo aún no está configurado: rellena el servidor SMTP en <a href="{{ url_for('main.settings') }}">Ajustes</a>.</div>{% endif %}
 <div class="banner info">Cada destinatario recibe sólo los avisos de su cliente (gravedad {{ min_sev|sev|lower }} o superior, y las explotadas siempre).
   {% if global_to %}Además, <b>{{ global_to }}</b> recibe los de todos los clientes.{% endif %}</div>
@@ -12,19 +13,25 @@
   <input name="notes" placeholder="Notas (contacto, contrato…)" style="flex:1">
   <button class="btn primary">Añadir cliente</button>
 </form>
+{% endif %}
 {% if clients %}
 <div class="tbl"><table>
-  <tr><th>Cliente</th><th>Avisos por email a</th><th>Dispositivos</th><th>Afectados</th><th>CVE críticas</th><th>Notas</th><th></th></tr>
+  <tr><th>Cliente</th>{% if is_admin %}<th>Avisos por email a</th><th>Usuarios con acceso</th>{% endif %}<th>Dispositivos</th><th>Afectados</th><th>CVE críticas</th>{% if is_admin %}<th>Notas</th>{% endif %}<th></th></tr>
   {% for c in clients %}
   <tr>
     <td><b>{{ c.name }}</b></td>
+    {% if is_admin %}
     <td class="small">{% if c.emails %}{{ c.emails }}{% else %}<span style="color:var(--muted)">— {{ 'sólo los avisos generales' if global_to else 'nadie' }}</span>{% endif %}</td>
+    <td class="small">{{ c.users or '—' }}</td>
+    {% endif %}
     <td><a href="{{ url_for('main.devices', cliente=c.id) }}">{{ c.n_devices }}</a></td>
     <td>{% if c.n_affected %}<a href="{{ url_for('main.dashboard', cliente=c.id) }}"><span class="badge b-HIGH">{{ c.n_affected }}</span></a>{% else %}0{% endif %}</td>
     <td>{% if c.n_crit %}<span class="badge b-CRITICAL">{{ c.n_crit }}</span>{% else %}0{% endif %}</td>
-    <td class="small">{{ c.notes }}</td>
+    {% if is_admin %}<td class="small">{{ c.notes }}</td>{% endif %}
     <td style="white-space:nowrap">
-      <details><summary class="small">Editar</summary>
+      <a class="btn sm go" href="{{ url_for('main.export_xlsx', cliente=c.id) }}" title="Informe Excel de este cliente">⬇ Excel</a>
+      {% if is_admin %}
+      <details style="display:inline-block;vertical-align:top"><summary class="small">Editar</summary>
         <form method="post" style="display:grid;gap:6px;margin-top:6px;min-width:300px">
           <input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="id" value="{{ c.id }}">
           <input name="name" value="{{ c.name }}" placeholder="Nombre">
@@ -37,6 +44,7 @@
           </div>
         </form>
       </details>
+      {% endif %}
     </td>
   </tr>
   {% endfor %}

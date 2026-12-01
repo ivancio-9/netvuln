@@ -46,7 +46,7 @@ def inject():
             pct = _progress_pct()
             status = "Descarga de la base de CVEs pendiente" + (f" ({pct} %)" if pct is not None else "")
     return {"csrf_token": _csrf_token, "TYPE_LABELS": TYPE_LABELS, "current_user": g.get("user"),
-            "sync_running": running, "sync_status": status}
+            "sync_running": running, "sync_status": status, "can_edit": can_edit(), "is_admin": is_admin()}
 
 
 def _csrf_token():
@@ -87,11 +87,72 @@ def admin_required(f):
     return wrapper
 
 
+# ---------------------------------------------------------------- permisos
+# Administrador: todo. Técnico: gestiona los equipos de sus clientes. Solo lectura: ve y exporta sus clientes.
+ROLES = [("admin", "Administrador"), ("tecnico", "Técnico"), ("lectura", "Solo lectura")]
+
+
+def role_of(u):
+    if u["is_admin"]:
+        return "admin"
+    return "tecnico" if u["can_edit"] else "lectura"
+
+
+def is_admin():
+    return bool(g.get("user") and g.user["is_admin"])
+
+
+def can_edit():
+    return bool(g.get("user") and (g.user["is_admin"] or g.user["can_edit"]))
+
+
+def allowed_clients():
+    """None = todos los clientes (administrador); si no, lista de IDs asignados."""
+    if is_admin():
+        return None
+    if "allowed" not in g:
+        g.allowed = [r[0] for r in get_db().execute(
+            "SELECT client_id FROM user_clients WHERE user_id=?", (g.user["id"],))]
+    return g.allowed
+
+
+def scope(alias="d"):
+    """Condición SQL que limita a los clientes del usuario."""
+    ids = allowed_clients()
+    if ids is None:
+        return "1=1", []
+    if not ids:
+        return "0=1", []
+    return f"{alias}.client_id IN ({','.join('?' * len(ids))})", list(ids)
+
+
+def device_or_404(device_id, edit=False):
+    cond, args = scope()
+    d = get_db().execute(f"SELECT * FROM devices d WHERE d.id=? AND {cond}", [device_id] + args).fetchone()
+    if d is None:
+        abort(404)
+    if edit and not can_edit():
+        abort(403)
+    return d
+
+
+def edit_required(f):
+    @wraps(f)
+    @login_required
+    def wrapper(*a, **kw):
+        if not can_edit():
+            abort(403)
+        return f(*a, **kw)
+    return wrapper
+
+
 def _clients():
-    return get_db().execute("SELECT * FROM clients ORDER BY name COLLATE NOCASE").fetchall()
+    cond, args = scope("c")
+    return get_db().execute(f"SELECT * FROM clients c WHERE {cond.replace('c.client_id', 'c.id')} "
+                            "ORDER BY name COLLATE NOCASE", args).fetchall()
 
 
-def _client_id_from_name(name):
+def _client_id_from_name(name, create=True):
     name = (name or "").strip()
     if not name:
         return None
@@ -99,6 +160,8 @@ def _client_id_from_name(name):
     row = db.execute("SELECT id FROM clients WHERE name=? COLLATE NOCASE", (name,)).fetchone()
     if row:
         return row["id"]
+    if not create:
+        return None
     cur = db.execute("INSERT INTO clients(name) VALUES(?)", (name,))
     return cur.lastrowid
 
@@ -176,6 +239,7 @@ SELECT d.*, COALESCE(cl.name,'') client,
   SUM(CASE WHEN f.status='abierta' AND (c.severity IN ('LOW','NONE') OR c.severity IS NULL) THEN 1 ELSE 0 END) low,
   SUM(CASE WHEN f.status='abierta' AND k.cve_id IS NOT NULL THEN 1 ELSE 0 END) kev,
   MAX(CASE WHEN f.status='abierta' THEN c.cvss END) max_cvss,
+  SUM(CASE WHEN f.status='aceptada' THEN 1 ELSE 0 END) accepted,
   p.last_sync product_sync, p.last_error product_error
 FROM devices d
 LEFT JOIN clients cl ON cl.id=d.client_id
@@ -249,8 +313,11 @@ def profile():
 def dashboard():
     db = get_db()
     client_id = request.args.get("cliente", type=int)
-    where = "WHERE d.client_id=?" if client_id else ""
-    args = (client_id,) if client_id else ()
+    cond, args = scope()
+    if client_id:
+        cond += " AND d.client_id=?"
+        args.append(client_id)
+    where = "WHERE " + cond
     devices = db.execute(SUMMARY_SQL + where + " GROUP BY d.id", args).fetchall()
     affected = sorted([d for d in devices if d["open_count"]],
                       key=lambda d: (-(d["kev"] or 0), -(d["max_cvss"] or 0), -(d["open_count"] or 0)))
@@ -267,8 +334,8 @@ def dashboard():
         """SELECT f.*, d.name device, c.severity, c.cvss, (k.cve_id IS NOT NULL) is_kev, COALESCE(cl.name,'') client
            FROM findings f JOIN devices d ON d.id=f.device_id JOIN cves c ON c.id=f.cve_id
            LEFT JOIN kev k ON k.cve_id=f.cve_id LEFT JOIN clients cl ON cl.id=d.client_id
-           WHERE f.status='abierta' """ + ("AND d.client_id=? " if client_id else "") +
-        "ORDER BY f.first_seen DESC, c.cvss DESC LIMIT 10", args).fetchall()
+           WHERE f.status='abierta' AND """ + cond +
+        " ORDER BY f.first_seen DESC, c.cvss DESC LIMIT 10", args).fetchall()
     last = db.execute("SELECT * FROM sync_log ORDER BY id DESC LIMIT 1").fetchone()
     return render_template("dashboard.html", affected=affected, stats=stats, recent=recent, last=last,
                            clients=_clients(), client_id=client_id,
@@ -277,11 +344,11 @@ def dashboard():
 
 
 # ---------------------------------------------------------------- dispositivos
-@bp.route("/dispositivos")
-@login_required
-def devices():
+def _filtered_devices():
+    """Dispositivos visibles para el usuario con los filtros de la URL (lista y exportaciones)."""
     db = get_db()
-    conds, args = [], []
+    cond, args = scope()
+    conds = [cond]
     client_id = request.args.get("cliente", type=int)
     dtype = request.args.get("tipo", "")
     q = request.args.get("q", "").strip()
@@ -304,8 +371,15 @@ def devices():
         rows = [r for r in rows if r["open_count"]]
     elif estado == "ok":
         rows = [r for r in rows if not r["open_count"] and r["cpe_vendor"] and r["version"]]
-    return render_template("devices.html", devices=rows, clients=_clients(), types=DEVICE_TYPES,
-                           f={"cliente": client_id, "tipo": dtype, "q": q, "estado": estado})
+    return rows, {"cliente": client_id, "tipo": dtype, "q": q, "estado": estado}
+
+
+@bp.route("/dispositivos")
+@login_required
+def devices():
+    rows, f = _filtered_devices()
+    return render_template("devices.html", devices=rows, clients=_clients(), types=DEVICE_TYPES, f=f,
+                           export_args={k: v for k, v in f.items() if v})
 
 
 def _device_form_data():
@@ -313,7 +387,7 @@ def _device_form_data():
     vendor_cpe, product_cpe = _parse_cpe_field(f.get("cpe", ""))
     hw_vendor, hw_product = _parse_cpe_field(f.get("hw_cpe", ""))
     client_id = f.get("client_id", type=int)
-    if f.get("new_client", "").strip():
+    if f.get("new_client", "").strip() and is_admin():
         client_id = _client_id_from_name(f["new_client"])
     return {
         "client_id": client_id or None,
@@ -334,13 +408,20 @@ def _device_form_data():
     }
 
 
+def _client_allowed(client_id):
+    ids = allowed_clients()
+    return ids is None or client_id in ids
+
+
 @bp.route("/dispositivos/nuevo", methods=["GET", "POST"])
-@login_required
+@edit_required
 def device_new():
     if request.method == "POST":
         data = _device_form_data()
         if not data["name"]:
             flash("El nombre es obligatorio.", "error")
+        elif not _client_allowed(data["client_id"]):
+            flash("Elige uno de tus clientes.", "error")
         else:
             db = get_db()
             now = now_iso()
@@ -361,11 +442,13 @@ def device_new():
 @login_required
 def device_edit(device_id):
     db = get_db()
-    d = db.execute("SELECT * FROM devices WHERE id=?", (device_id,)).fetchone() or abort(404)
+    d = device_or_404(device_id, edit=True)
     if request.method == "POST":
         data = _device_form_data()
         if not data["name"]:
             flash("El nombre es obligatorio.", "error")
+        elif not _client_allowed(data["client_id"]):
+            flash("Elige uno de tus clientes.", "error")
         else:
             sets = ", ".join(f"{k}=?" for k in data) + ", updated_at=?"
             vals = list(data.values()) + [now_iso()]
@@ -383,6 +466,7 @@ def device_edit(device_id):
 @bp.route("/dispositivos/<int:device_id>/borrar", methods=["POST"])
 @login_required
 def device_delete(device_id):
+    device_or_404(device_id, edit=True)
     db = get_db()
     db.execute("DELETE FROM devices WHERE id=?", (device_id,))
     db.commit()
@@ -394,7 +478,7 @@ def device_delete(device_id):
 @login_required
 def device_update_version(device_id):
     db = get_db()
-    d = db.execute("SELECT * FROM devices WHERE id=?", (device_id,)).fetchone() or abort(404)
+    d = device_or_404(device_id, edit=True)
     new = request.form.get("version", "").strip()
     if new and new != d["version"]:
         before = db.execute("SELECT COUNT(*) FROM findings WHERE device_id=? AND status='abierta'",
@@ -414,6 +498,7 @@ def device_update_version(device_id):
 @login_required
 def device_detail(device_id):
     db = get_db()
+    device_or_404(device_id)
     d = db.execute(SUMMARY_SQL + " WHERE d.id=? GROUP BY d.id", (device_id,)).fetchone()
     if d is None or d["id"] is None:
         abort(404)
@@ -438,6 +523,7 @@ def device_detail(device_id):
 def finding_status(finding_id):
     db = get_db()
     f = db.execute("SELECT * FROM findings WHERE id=?", (finding_id,)).fetchone() or abort(404)
+    device_or_404(f["device_id"], edit=True)
     action = request.form.get("action")
     note = request.form.get("note", "").strip()
     if action == "aceptar":
@@ -446,7 +532,10 @@ def finding_status(finding_id):
     elif action == "reabrir":
         db.execute("UPDATE findings SET status='abierta' WHERE id=?", (finding_id,))
     db.commit()
-    return redirect(request.form.get("back") or url_for("main.device_detail", device_id=f["device_id"]))
+    back = request.form.get("back") or ""
+    if not back.startswith("/") or back.startswith("//"):
+        back = url_for("main.device_detail", device_id=f["device_id"])
+    return redirect(back)
 
 
 # ---------------------------------------------------------------- CVEs
@@ -457,8 +546,8 @@ def cves():
     sev = request.args.get("gravedad", "")
     only_kev = request.args.get("kev") == "1"
     q = request.args.get("q", "").strip()
-    conds = ["f.status='abierta'"]
-    args = []
+    cond, args = scope()
+    conds = ["f.status='abierta'", cond]
     if sev:
         conds.append("c.severity=?")
         args.append(sev)
@@ -469,9 +558,9 @@ def cves():
         args += [f"%{q}%"] * 2
     rows = db.execute(
         f"""SELECT c.*, COUNT(DISTINCT f.device_id) n_devices, (k.cve_id IS NOT NULL) is_kev,
-                   GROUP_CONCAT(DISTINCT p.vendor || ':' || p.product) products
-            FROM cves c JOIN findings f ON f.cve_id=c.id LEFT JOIN kev k ON k.cve_id=c.id
-            LEFT JOIN product_cves pc ON pc.cve_id=c.id LEFT JOIN products p ON p.id=pc.product_id
+                   GROUP_CONCAT(DISTINCT lower(d.cpe_vendor) || ':' || lower(d.cpe_product)) products
+            FROM cves c JOIN findings f ON f.cve_id=c.id JOIN devices d ON d.id=f.device_id
+            LEFT JOIN kev k ON k.cve_id=c.id
             WHERE {' AND '.join(conds)} GROUP BY c.id
             ORDER BY is_kev DESC, c.cvss DESC, c.published DESC LIMIT 1000""", args).fetchall()
     return render_template("cves.html", cves=rows, f={"gravedad": sev, "kev": only_kev, "q": q})
@@ -483,10 +572,11 @@ def cve_detail(cve_id):
     db = get_db()
     c = db.execute("""SELECT c.*, k.date_added kev_added, k.due_date kev_due, k.ransomware, k.name kev_name
                       FROM cves c LEFT JOIN kev k ON k.cve_id=c.id WHERE c.id=?""", (cve_id,)).fetchone() or abort(404)
+    cond, args = scope()
     devs = db.execute(
-        """SELECT d.*, f.status, f.confidence, f.first_seen, f.id finding_id, f.note, COALESCE(cl.name,'') client
+        f"""SELECT d.*, f.status, f.confidence, f.first_seen, f.id finding_id, f.note, COALESCE(cl.name,'') client
            FROM findings f JOIN devices d ON d.id=f.device_id LEFT JOIN clients cl ON cl.id=d.client_id
-           WHERE f.cve_id=? ORDER BY f.status, client, d.name""", (cve_id,)).fetchall()
+           WHERE f.cve_id=? AND {cond} ORDER BY f.status, client, d.name""", [cve_id] + args).fetchall()
     ranges = []
     for conf in json.loads(c["configurations"] or "[]"):
         for node in conf.get("nodes", []):
@@ -518,6 +608,8 @@ def cve_detail(cve_id):
 def clients():
     db = get_db()
     if request.method == "POST":
+        if not is_admin():
+            abort(403)
         name = request.form.get("name", "").strip()
         cid = request.form.get("id", type=int)
         emails, bad = notify.parse_emails(request.form.get("emails", ""))
@@ -550,13 +642,17 @@ def clients():
                 flash("Ya existe un cliente con ese nombre.", "error")
         db.commit()
         return redirect(url_for("main.clients"))
+    cond, args = scope("cl")
+    cond = cond.replace("cl.client_id", "cl.id")
     rows = db.execute(
-        """SELECT cl.*, COUNT(DISTINCT d.id) n_devices,
+        f"""SELECT cl.*, COUNT(DISTINCT d.id) n_devices,
                   COUNT(DISTINCT CASE WHEN f.status='abierta' THEN d.id END) n_affected,
-                  COUNT(CASE WHEN f.status='abierta' AND c.severity='CRITICAL' THEN 1 END) n_crit
+                  COUNT(CASE WHEN f.status='abierta' AND c.severity='CRITICAL' THEN 1 END) n_crit,
+                  (SELECT GROUP_CONCAT(u.username, ', ') FROM user_clients uc JOIN users u ON u.id=uc.user_id
+                   WHERE uc.client_id=cl.id) users
            FROM clients cl LEFT JOIN devices d ON d.client_id=cl.id
            LEFT JOIN findings f ON f.device_id=d.id LEFT JOIN cves c ON c.id=f.cve_id
-           GROUP BY cl.id ORDER BY cl.name COLLATE NOCASE""").fetchall()
+           WHERE {cond} GROUP BY cl.id ORDER BY cl.name COLLATE NOCASE""", args).fetchall()
     return render_template("clients.html", clients=rows, smtp_ok=notify.smtp_configured(),
                            global_to=", ".join(notify.parse_emails(get_setting("email_to"))[0]),
                            min_sev=get_setting("email_min_severity", "HIGH"))
@@ -568,7 +664,7 @@ CSV_COLUMNS = ["cliente", "nombre", "tipo", "fabricante", "modelo", "version", "
 
 
 @bp.route("/importar", methods=["GET", "POST"])
-@login_required
+@edit_required
 def import_csv():
     if request.method == "POST":
         file = request.files.get("file")
@@ -604,11 +700,15 @@ def import_csv():
                 if g_:
                     cv, cp = g_
                     guessed += 1
+            client_id = _client_id_from_name(row.get("cliente"), create=is_admin())
+            if not is_admin() and (client_id is None or not _client_allowed(client_id)):
+                errors.append(f"Fila {i} ({name}): el cliente «{row.get('cliente', '')}» no es uno de los tuyos")
+                continue
             hv, hp = _parse_cpe_field(row.get("cpe_hardware", ""))
             dtype = row.get("tipo", "otro").lower()
             dtype = {"cámara": "camara", "punto de acceso": "ap", "firewall": "firewall"}.get(dtype, dtype)
             data = {
-                "client_id": _client_id_from_name(row.get("cliente")),
+                "client_id": client_id,
                 "name": name, "type": dtype if dtype in valid_types else "otro",
                 "vendor": row.get("fabricante", ""), "model": row.get("modelo", ""),
                 "version": row.get("version", ""), "ip": row.get("ip", ""),
@@ -667,7 +767,7 @@ def csv_template():
 @bp.route("/exportar/dispositivos.csv")
 @login_required
 def export_devices():
-    rows = get_db().execute(SUMMARY_SQL + " GROUP BY d.id ORDER BY client, d.name").fetchall()
+    rows, _f = _filtered_devices()
     out = io.StringIO()
     w = csv.writer(out, delimiter=";")
     w.writerow(CSV_COLUMNS + ["cve_abiertas", "criticas", "altas", "kev", "cvss_max"])
@@ -684,12 +784,13 @@ def export_devices():
 @bp.route("/exportar/hallazgos.csv")
 @login_required
 def export_findings():
+    cond, args = scope()
     rows = get_db().execute(
-        """SELECT COALESCE(cl.name,'') client, d.name, d.vendor, d.model, d.version, d.ip, f.cve_id, c.severity,
+        f"""SELECT COALESCE(cl.name,'') client, d.name, d.vendor, d.model, d.version, d.ip, f.cve_id, c.severity,
                   c.cvss, (k.cve_id IS NOT NULL) kev, f.status, f.confidence, f.first_seen, c.description
            FROM findings f JOIN devices d ON d.id=f.device_id JOIN cves c ON c.id=f.cve_id
            LEFT JOIN clients cl ON cl.id=d.client_id LEFT JOIN kev k ON k.cve_id=f.cve_id
-           WHERE f.status IN ('abierta','aceptada') ORDER BY client, d.name, c.cvss DESC""").fetchall()
+           WHERE f.status IN ('abierta','aceptada') AND {cond} ORDER BY client, d.name, c.cvss DESC""", args).fetchall()
     out = io.StringIO()
     w = csv.writer(out, delimiter=";")
     w.writerow(["cliente", "dispositivo", "fabricante", "modelo", "version", "ip", "cve", "gravedad", "cvss",
@@ -700,6 +801,48 @@ def export_findings():
                     r["confidence"], short_date(r["first_seen"]), r["description"]])
     return Response("﻿" + out.getvalue(), mimetype="text/csv",
                     headers={"Content-Disposition": "attachment; filename=cves_afectados.csv"})
+
+
+@bp.route("/exportar/dispositivos.xlsx")
+@login_required
+def export_xlsx():
+    """Informe Excel con los mismos filtros que la lista de Dispositivos (p. ej. un cliente)."""
+    import re
+    import unicodedata
+    from datetime import date
+
+    from . import export_xlsx as xl
+    rows, f = _filtered_devices()
+    ids = [r["id"] for r in rows]
+    findings, accepted = [], []
+    if ids:
+        q = f"""SELECT f.*, d.name device, d.vendor, d.model, d.version, COALESCE(cl.name,'') client,
+                       c.severity, c.cvss, c.published, c.description, (k.cve_id IS NOT NULL) kev
+                FROM findings f JOIN devices d ON d.id=f.device_id JOIN cves c ON c.id=f.cve_id
+                LEFT JOIN clients cl ON cl.id=d.client_id LEFT JOIN kev k ON k.cve_id=f.cve_id
+                WHERE f.status=? AND f.device_id IN ({','.join('?' * len(ids))})
+                ORDER BY client COLLATE NOCASE, d.name COLLATE NOCASE, kev DESC, c.cvss DESC"""
+        db = get_db()
+        findings = db.execute(q, ["abierta"] + ids).fetchall()
+        accepted = db.execute(q, ["aceptada"] + ids).fetchall()
+    client = None
+    if f["cliente"]:
+        client = next((c["name"] for c in _clients() if c["id"] == f["cliente"]), None)
+    if client:
+        title = f"Cliente: {client}"
+    elif allowed_clients() is not None:
+        title = "Clientes: " + ", ".join(c["name"] for c in _clients())
+    else:
+        title = "Todos los clientes"
+    extra = [v for k, v in (("Tipo", TYPE_LABELS.get(f["tipo"])), ("Búsqueda", f["q"]), ("Estado", f["estado"])) if v]
+    if extra:
+        title += " · Filtro: " + ", ".join(extra)
+    data = xl.build(title, rows, findings, accepted, g.user["username"])
+    slug = unicodedata.normalize("NFKD", client or "dispositivos").encode("ascii", "ignore").decode()
+    slug = re.sub(r"[^A-Za-z0-9]+", "_", slug).strip("_") or "dispositivos"
+    return Response(data, mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition":
+                             f"attachment; filename=NetVuln_{slug}_{date.today().isoformat()}.xlsx"})
 
 
 # ---------------------------------------------------------------- API auxiliar
@@ -806,7 +949,7 @@ def settings():
 def device_check(device_id):
     """Comprueba ya el equipo con lo que hay en local y lanza una búsqueda de CVEs nuevas en el NVD."""
     db = get_db()
-    d = db.execute("SELECT * FROM devices WHERE id=?", (device_id,)).fetchone() or abort(404)
+    d = device_or_404(device_id)
     _after_device_change(device_id)
     if d["cpe_vendor"] and (not nvd.full_mode() or nvd.full_db_ready()):
         if nvd.full_mode():
@@ -823,7 +966,7 @@ def device_check(device_id):
 
 
 @bp.route("/sincronizar", methods=["POST"])
-@login_required
+@edit_required
 def sync_now():
     if nvd.is_running():
         nvd.sync_in_background()
@@ -834,6 +977,17 @@ def sync_now():
     return redirect(request.form.get("back") or url_for("main.dashboard"))
 
 
+def _set_role(uid, role, client_ids):
+    db = get_db()
+    db.execute("UPDATE users SET is_admin=?, can_edit=? WHERE id=?",
+               (1 if role == "admin" else 0, 0 if role == "lectura" else 1, uid))
+    db.execute("DELETE FROM user_clients WHERE user_id=?", (uid,))
+    if role != "admin":
+        valid = {r[0] for r in db.execute("SELECT id FROM clients")}
+        db.executemany("INSERT INTO user_clients(user_id, client_id) VALUES(?,?)",
+                       [(uid, c) for c in client_ids if c in valid])
+
+
 @bp.route("/usuarios", methods=["GET", "POST"])
 @admin_required
 def users():
@@ -841,17 +995,29 @@ def users():
     if request.method == "POST":
         action = request.form.get("action")
         uid = request.form.get("id", type=int)
+        role = request.form.get("role", "lectura")
+        role = role if role in dict(ROLES) else "lectura"
+        client_ids = [int(c) for c in request.form.getlist("clients") if c.isdigit()]
+        if action in ("create", "update") and role != "admin" and not client_ids:
+            flash("Selecciona al menos un cliente para un usuario que no es administrador.", "error")
+            return redirect(url_for("main.users"))
         if action == "create":
             u, p = request.form.get("username", "").strip(), request.form.get("password", "")
             if len(u) < 3 or len(p) < 8:
                 flash("Usuario de 3+ caracteres y contraseña de 8+.", "error")
+            elif db.execute("SELECT 1 FROM users WHERE username=?", (u,)).fetchone():
+                flash("Ese usuario ya existe.", "error")
             else:
-                try:
-                    db.execute("INSERT INTO users(username, password_hash, is_admin, created_at) VALUES(?,?,?,?)",
-                               (u, generate_password_hash(p), 1 if request.form.get("is_admin") else 0, now_iso()))
-                    flash("Usuario creado.", "ok")
-                except Exception:  # noqa: BLE001
-                    flash("Ese usuario ya existe.", "error")
+                cur = db.execute("INSERT INTO users(username, password_hash, is_admin, created_at) VALUES(?,?,0,?)",
+                                 (u, generate_password_hash(p), now_iso()))
+                _set_role(cur.lastrowid, role, client_ids)
+                flash(f"Usuario {u} creado.", "ok")
+        elif action == "update" and uid:
+            if uid == g.user["id"] and role != "admin":
+                flash("No puedes quitarte a ti mismo el rol de administrador.", "error")
+            else:
+                _set_role(uid, role, client_ids)
+                flash("Usuario actualizado.", "ok")
         elif action == "delete" and uid and uid != g.user["id"]:
             db.execute("DELETE FROM users WHERE id=?", (uid,))
             flash("Usuario eliminado.", "ok")
@@ -862,8 +1028,11 @@ def users():
                 flash("Contraseña cambiada.", "ok")
             else:
                 flash("La contraseña debe tener 8+ caracteres.", "error")
-        elif action == "toggle_admin" and uid and uid != g.user["id"]:
-            db.execute("UPDATE users SET is_admin=1-is_admin WHERE id=?", (uid,))
         db.commit()
         return redirect(url_for("main.users"))
-    return render_template("users.html", users=db.execute("SELECT * FROM users ORDER BY username").fetchall())
+    users_ = []
+    for u in db.execute("SELECT * FROM users ORDER BY is_admin DESC, username COLLATE NOCASE").fetchall():
+        cl = db.execute("""SELECT c.id, c.name FROM user_clients uc JOIN clients c ON c.id=uc.client_id
+                           WHERE uc.user_id=? ORDER BY c.name COLLATE NOCASE""", (u["id"],)).fetchall()
+        users_.append({"u": u, "role": role_of(u), "clients": cl, "client_ids": {c["id"] for c in cl}})
+    return render_template("users.html", users=users_, roles=ROLES, all_clients=_clients())

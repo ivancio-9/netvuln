@@ -14,18 +14,20 @@
         {% for c in clients %}<option value="{{ c.id }}" {{ 'selected' if c.id==client_id }}>{{ c.name }}</option>{% endfor %}
       </select>
     </form>
+    {% if can_edit %}
     <form method="post" action="{{ url_for('main.sync_now') }}" class="inline">
       <input type="hidden" name="csrf" value="{{ csrf_token() }}">
       <button class="btn" {{ 'disabled' if sync_running }}>{% if sync_running %}<span class="spin"></span>Sincronizando…{% else %}Buscar CVEs ahora{% endif %}</button>
     </form>
     <a class="btn primary" href="{{ url_for('main.device_new') }}">+ Dispositivo</a>
+    {% endif %}
   </div>
 </div>
 
 {% if db_downloading %}
 <div class="banner info"><span class="spin"></span>Descargando la base de datos completa de CVEs del NVD{% if db_pct is not none %} ({{ db_pct }} %){% endif %}. Sólo hace falta la primera vez; los resultados aparecerán al terminar.</div>
 {% endif %}
-{% if not has_key and current_user.is_admin %}
+{% if not has_key and is_admin %}
 <div class="banner info">Consejo: pide una <a href="https://nvd.nist.gov/developers/request-an-api-key" target="_blank">clave gratuita de la API del NVD</a> y ponla en <a href="{{ url_for('main.settings') }}">Ajustes</a>: las descargas serán unas 10 veces más rápidas.</div>
 {% endif %}
 {% if stats.no_cpe %}
@@ -58,7 +60,7 @@
 </table></div>
 {% else %}
 <div class="card empty">
-  {% if stats.devices == 0 %}Aún no hay dispositivos. <a href="{{ url_for('main.device_new') }}">Añade uno</a> o <a href="{{ url_for('main.import_csv') }}">importa un CSV</a>.
+  {% if stats.devices == 0 %}Aún no hay dispositivos{% if can_edit %}. <a href="{{ url_for('main.device_new') }}">Añade uno</a> o <a href="{{ url_for('main.import_csv') }}">importa un CSV</a>{% endif %}.
   {% elif stats.pending %}Descargando CVEs de {{ stats.pending }} dispositivo(s)…
   {% else %}Ningún dispositivo tiene CVEs abiertas. 🎉{% endif %}
 </div>

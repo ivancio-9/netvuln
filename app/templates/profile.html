@@ -2,7 +2,7 @@
 {% block title %}Mi cuenta{% endblock %}
 {% block content %}
 <h1>Mi cuenta</h1>
-<p class="sub">{{ current_user.username }} · {{ 'Administrador' if current_user.is_admin else 'Técnico' }}</p>
+<p class="sub">{{ current_user.username }} · {{ 'Administrador' if current_user.is_admin else ('Técnico' if current_user.can_edit else 'Solo lectura') }}</p>
 <form method="post" class="card" style="max-width:420px">
   <input type="hidden" name="csrf" value="{{ csrf_token() }}">
   <div class="field"><label>Contraseña actual</label><input name="current" type="password" required></div>

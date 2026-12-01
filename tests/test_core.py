@@ -166,6 +166,101 @@ def run():
     assert "Email de prueba enviado a it@ruiz.es, jefe@ruiz.es, yo@test.es" in r.get_data(as_text=True)
     print("emails por cliente OK")
 
+    # --- Excel
+    from openpyxl import load_workbook
+    fid = db.execute("SELECT id FROM findings WHERE device_id=? AND cve_id='CVE-2024-54772'",
+                     (dev["RT-Mikrotik"]["id"],)).fetchone()[0]
+    cl.post(f"/hallazgos/{fid}/estado", data={"csrf": csrf, "action": "aceptar", "note": "Winbox no expuesto",
+                                              "back": "https://evil.example/"})
+    r = cl.get(f"/exportar/dispositivos.xlsx?cliente={ruiz}")
+    assert r.status_code == 200 and "NetVuln_Transportes_Ruiz_" in r.headers["Content-Disposition"]
+    wb = load_workbook(io.BytesIO(r.data))
+    assert wb.sheetnames == ["Resumen", "Dispositivos", "CVE pendientes", "Riesgos aceptados"]
+    devs_x = [row for row in wb["Dispositivos"].iter_rows(min_row=2, values_only=True)]
+    assert {d[1] for d in devs_x} == {"SW-Core", "RT-Mikrotik", "EX-Acceso", "AP-Oficina"}, devs_x
+    rt = next(d for d in devs_x if d[1] == "RT-Mikrotik")
+    assert rt[5] == "6.49.10" and rt[10] == "Actualizar" and rt[11] == 1 and rt[18] == 1, rt  # 1 pendiente, 1 aceptada
+    assert next(d for d in devs_x if d[1] == "SW-Core")[10] == "Actualizar urgente"
+    assert next(d for d in devs_x if d[1] == "AP-Oficina")[10] == "Sin datos para comprobar"
+    pend = list(wb["CVE pendientes"].iter_rows(min_row=2, values_only=True))
+    assert {x[5] for x in pend} == {"CVE-2023-20198", "CVE-2023-36844", "CVE-2026-99999"}, pend
+    acc = list(wb["Riesgos aceptados"].iter_rows(min_row=2, values_only=True))
+    assert acc[0][5] == "CVE-2024-54772" and acc[0][-1] == "Winbox no expuesto", acc
+    assert wb["Resumen"]["A2"].value == "Cliente: Transportes Ruiz"
+    open("/tmp/informe_test.xlsx", "wb").write(r.data)
+    print("Excel OK")
+
+    # --- usuarios con clientes asignados
+    cl.post("/usuarios", data={"csrf": csrf, "action": "create", "username": "ruiz", "password": "clave-ruiz-1",
+                               "role": "lectura", "clients": [str(ruiz)]})
+    cl.post("/usuarios", data={"csrf": csrf, "action": "create", "username": "tecnico", "password": "clave-tec-1",
+                               "role": "tecnico", "clients": [str(sol)]})
+    r = cl.post("/usuarios", data={"csrf": csrf, "action": "create", "username": "nadie", "password": "clave-nadie",
+                                   "role": "tecnico"}, follow_redirects=True)
+    assert "Selecciona al menos un cliente" in r.get_data(as_text=True)
+    users = {r["username"]: r for r in db.execute("SELECT * FROM users")}
+    assert not users["ruiz"]["is_admin"] and not users["ruiz"]["can_edit"] and users["tecnico"]["can_edit"]
+
+    def login(user, pw):
+        c = app.test_client()
+        assert c.post("/login", data={"username": user, "password": pw}).status_code == 302
+        tok = re.search(r'name="csrf" value="([^"]+)"', c.get("/").get_data(as_text=True)).group(1)
+        return c, tok
+
+    rc, rtok = login("ruiz", "clave-ruiz-1")
+    page = rc.get("/dispositivos").get_data(as_text=True)
+    assert "SW-Core" in page and "FW-Backup" not in page and "Editar</a>" not in page and "Importar CSV" not in page
+    assert rc.get(f"/dispositivos/{dev['FW-Backup']['id']}").status_code == 404
+    assert rc.get(f"/dispositivos/{dev['SW-Core']['id']}").status_code == 200
+    assert rc.get(f"/dispositivos/{dev['SW-Core']['id']}/editar").status_code == 403
+    assert rc.post(f"/dispositivos/{dev['SW-Core']['id']}/version", data={"csrf": rtok, "version": "1"}).status_code == 403
+    assert rc.get("/dispositivos/nuevo").status_code == 403
+    assert rc.get("/importar").status_code == 403
+    assert rc.get("/ajustes").status_code == 403 and rc.get("/usuarios").status_code == 403
+    assert rc.post("/clientes", data={"csrf": rtok, "name": "Hack"}).status_code == 403
+    cves_page = rc.get("/cves").get_data(as_text=True)
+    assert "CVE-2023-20198" in cves_page and "CVE-2021-36260" not in cves_page
+    detail = rc.get("/cves/CVE-2021-36260").get_data(as_text=True)
+    assert "CAM-Recepcion" not in detail
+    dash = rc.get("/").get_data(as_text=True)
+    assert "Clínica Dental Sol" not in dash and "SW-Core" in dash
+    # Excel: aunque pida otro cliente o todos, sólo ve lo suyo
+    for url in ["/exportar/dispositivos.xlsx", f"/exportar/dispositivos.xlsx?cliente={sol}"]:
+        wb = load_workbook(io.BytesIO(rc.get(url).data))
+        names = {row[1] for row in wb["Dispositivos"].iter_rows(min_row=2, values_only=True) if row[1]}
+        assert names <= {"SW-Core", "RT-Mikrotik", "EX-Acceso", "AP-Oficina"}, (url, names)
+    assert "FW-Backup" not in rc.get("/exportar/dispositivos.csv").get_data(as_text=True)
+    assert "CAM-Recepcion" not in rc.get("/exportar/hallazgos.csv").get_data(as_text=True)
+    clients_page = rc.get("/clientes").get_data(as_text=True)
+    assert "Transportes Ruiz" in clients_page and "Clínica Dental Sol" not in clients_page and "Añadir cliente" not in clients_page
+
+    tc, ttok = login("tecnico", "clave-tec-1")
+    assert tc.get(f"/dispositivos/{dev['SW-Core']['id']}/editar").status_code == 404
+    r = tc.post(f"/dispositivos/{dev['FW-Backup']['id']}/version", data={"csrf": ttok, "version": "7.2.9"})
+    assert r.status_code == 302 and db.execute("SELECT version FROM devices WHERE id=?", (dev["FW-Backup"]["id"],)).fetchone()[0] == "7.2.9"
+    r = tc.post("/dispositivos/nuevo", data={"csrf": ttok, "name": "Intruso", "client_id": ruiz, "version": "1"},
+                follow_redirects=True)
+    assert "Elige uno de tus clientes" in r.get_data(as_text=True)
+    r = tc.post("/dispositivos/nuevo", data={"csrf": ttok, "name": "Intruso2", "new_client": "Nuevo SL",
+                                             "client_id": "", "version": "1"}, follow_redirects=True)
+    assert not db.execute("SELECT 1 FROM clients WHERE name='Nuevo SL'").fetchone()
+    imp = ("cliente;nombre;version\nTransportes Ruiz;X1;1\nClínica Dental Sol;CAM-Nueva;5.5.0\nOtro SA;X2;1\n")
+    r = tc.post("/importar", data={"csrf": ttok, "file": (io.BytesIO(imp.encode()), "i.csv")},
+                content_type="multipart/form-data", follow_redirects=True)
+    t = r.get_data(as_text=True)
+    assert "1 añadidos" in t and "no es uno de los tuyos" in t, t[:2000]
+    assert not db.execute("SELECT 1 FROM devices WHERE name IN ('X1','X2')").fetchone()
+    assert not db.execute("SELECT 1 FROM clients WHERE name='Otro SA'").fetchone()
+    fid = db.execute("SELECT id FROM findings WHERE device_id=? AND status='abierta'", (dev["SW-Core"]["id"],)).fetchone()[0]
+    assert tc.post(f"/hallazgos/{fid}/estado", data={"csrf": ttok, "action": "aceptar"}).status_code == 404
+    # el admin no puede quitarse su propio rol
+    me = users["admin"]["id"]
+    cl.post("/usuarios", data={"csrf": csrf, "action": "update", "id": me, "role": "lectura", "clients": [str(ruiz)]})
+    assert db.execute("SELECT is_admin FROM users WHERE id=?", (me,)).fetchone()[0] == 1
+    page = cl.get("/usuarios").get_data(as_text=True)
+    assert "Solo lectura" in page and "Transportes Ruiz" in page
+    print("permisos por cliente OK")
+
     # --- modo por producto sigue funcionando
     with app.app_context():
         dbmod.set_setting("cve_mode", "productos")
