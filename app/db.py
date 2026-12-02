@@ -114,6 +114,85 @@ CREATE TABLE IF NOT EXISTS login_attempts (
     kind TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_login_attempts ON login_attempts(ts, username, ip);
+CREATE TABLE IF NOT EXISTS servers (
+    id INTEGER PRIMARY KEY,
+    client_id INTEGER REFERENCES clients(id) ON DELETE SET NULL,
+    name TEXT NOT NULL,
+    notes TEXT DEFAULT '',
+    token_hash TEXT UNIQUE,
+    token_hint TEXT,
+    created_at TEXT NOT NULL,
+    hostname TEXT,
+    os_family TEXT,
+    os_id TEXT,
+    os_version TEXT,
+    os_name TEXT,
+    kernel TEXT,
+    build TEXT,
+    package_manager TEXT,
+    cve_source TEXT,
+    agent_version TEXT,
+    reboot_required INTEGER DEFAULT 0,
+    last_patch TEXT,
+    last_report TEXT,
+    last_report_ip TEXT,
+    warnings TEXT,
+    reports INTEGER NOT NULL DEFAULT 0,
+    baseline INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_servers_client ON servers(client_id);
+CREATE TABLE IF NOT EXISTS server_updates (
+    id INTEGER PRIMARY KEY,
+    server_id INTEGER NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    kb TEXT,
+    current_version TEXT,
+    new_version TEXT,
+    security INTEGER NOT NULL DEFAULT 0,
+    severity TEXT,
+    cves TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_server_updates ON server_updates(server_id);
+CREATE TABLE IF NOT EXISTS server_cves (
+    id INTEGER PRIMARY KEY,
+    server_id INTEGER NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+    cve_id TEXT NOT NULL,
+    fix TEXT,
+    src_severity TEXT,
+    src_cvss REAL,
+    src_title TEXT,
+    status TEXT NOT NULL DEFAULT 'abierta',
+    first_seen TEXT NOT NULL,
+    last_seen TEXT NOT NULL,
+    resolved_at TEXT,
+    notified INTEGER NOT NULL DEFAULT 1,
+    UNIQUE(server_id, cve_id)
+);
+CREATE INDEX IF NOT EXISTS idx_server_cves_cve ON server_cves(cve_id);
+CREATE TABLE IF NOT EXISTS win_fixes (
+    cve_id TEXT NOT NULL,
+    product TEXT NOT NULL,
+    fixed_build TEXT NOT NULL,
+    kb TEXT,
+    severity TEXT,
+    cvss REAL,
+    title TEXT,
+    month TEXT,
+    PRIMARY KEY (product, cve_id, fixed_build)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS msrc_docs (
+    id TEXT PRIMARY KEY,
+    current_release TEXT,
+    fetched_at TEXT
+);
+CREATE TABLE IF NOT EXISTS os_eol (
+    product TEXT NOT NULL,
+    cycle TEXT NOT NULL,
+    eol TEXT,
+    support TEXT,
+    extended TEXT,
+    PRIMARY KEY (product, cycle)
+);
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT
@@ -174,6 +253,10 @@ def init_db():
         if col not in ucols:
             conn.execute(f"ALTER TABLE users ADD COLUMN {col} {ddl}")
     conn.commit()
+    scols = {r["name"] for r in conn.execute("PRAGMA table_info(servers)")}
+    if scols and "baseline" not in scols:
+        conn.execute("ALTER TABLE servers ADD COLUMN baseline INTEGER NOT NULL DEFAULT 0")
+        conn.commit()
     # Migración: columna de destinatarios por cliente
     cols = {r["name"] for r in conn.execute("PRAGMA table_info(clients)")}
     if "emails" not in cols:

@@ -3,7 +3,9 @@ import hmac
 import io
 import json
 import math
+import os
 import secrets
+import threading
 import time
 from functools import wraps
 
@@ -11,7 +13,7 @@ from flask import (Blueprint, Response, abort, flash, g, jsonify, redirect, rend
                    session, url_for)
 from werkzeug.security import check_password_hash, generate_password_hash
 
-from . import matcher, notify, nvd, security
+from . import matcher, notify, nvd, security, servers
 from .db import get_db, get_setting, now_iso, set_setting
 from .presets import DEVICE_TYPES, PRESETS, TYPE_LABELS, guess
 
@@ -82,7 +84,7 @@ def load_user():
             g.user = u
             if now - session.get("seen", 0) > 60:
                 session["seen"] = now
-    if request.method == "POST":
+    if request.method == "POST" and request.endpoint != "main.agent_report":
         sent, expected = request.form.get("csrf", ""), session.get("csrf", "")
         if not expected or not hmac.compare_digest(sent, expected):
             abort(400, "Token CSRF no válido. Recarga la página.")
@@ -538,7 +540,17 @@ def dashboard():
            WHERE f.status='abierta' AND """ + cond +
         " ORDER BY f.first_seen DESC, c.cvss DESC LIMIT 10", args).fetchall()
     last = db.execute("SELECT * FROM sync_log ORDER BY id DESC LIMIT 1").fetchone()
+    srv = sorted(_servers_scoped(client_id), key=_server_sort_key)
+    srv_info = {r["id"]: {"eol": servers.eol_status(r), "stale": servers.is_stale(r)} for r in srv}
+    stats.update(
+        servers=len(srv),
+        srv_pending=sum(1 for r in srv if r["n_security"] or r["n_cves"]),
+        srv_stale=sum(1 for r in srv if srv_info[r["id"]]["stale"]),
+        srv_eol=sum(1 for r in srv if srv_info[r["id"]]["eol"]["state"] in ("eol", "extended")))
+    srv_attention = [r for r in srv if r["n_security"] or r["n_cves"] or srv_info[r["id"]]["stale"]
+                     or srv_info[r["id"]]["eol"]["state"] in ("eol", "extended")][:15]
     return render_template("dashboard.html", affected=affected, stats=stats, recent=recent, last=last,
+                           srv_attention=srv_attention, srv_info=srv_info,
                            clients=_clients(), client_id=client_id,
                            has_key=bool(get_setting("nvd_api_key")),
                            db_downloading=nvd.full_mode() and not nvd.full_db_ready(), db_pct=_progress_pct())
@@ -751,23 +763,36 @@ def cves():
     sev = request.args.get("gravedad", "")
     only_kev = request.args.get("kev") == "1"
     q = request.args.get("q", "").strip()
-    cond, args = scope()
-    conds = ["f.status='abierta'", cond]
+    dcond, dargs = scope("d")
+    scond, sargs = scope("s")
+    src_sev = ("CASE lower(sc.src_severity) WHEN 'critical' THEN 'CRITICAL' WHEN 'important' THEN 'HIGH' "
+               "WHEN 'moderate' THEN 'MEDIUM' WHEN 'low' THEN 'LOW' ELSE upper(NULLIF(sc.src_severity,'')) END")
+    outer, oargs = [], []
     if sev:
-        conds.append("c.severity=?")
-        args.append(sev)
+        outer.append("severity=?")
+        oargs.append(sev)
     if only_kev:
-        conds.append("k.cve_id IS NOT NULL")
+        outer.append("is_kev")
     if q:
-        conds.append("(c.id LIKE ? OR c.description LIKE ?)")
-        args += [f"%{q}%"] * 2
+        outer.append("(id LIKE ? OR description LIKE ?)")
+        oargs += [f"%{q}%"] * 2
     rows = db.execute(
-        f"""SELECT c.*, COUNT(DISTINCT f.device_id) n_devices, (k.cve_id IS NOT NULL) is_kev,
-                   GROUP_CONCAT(DISTINCT lower(d.cpe_vendor) || ':' || lower(d.cpe_product)) products
-            FROM cves c JOIN findings f ON f.cve_id=c.id JOIN devices d ON d.id=f.device_id
-            LEFT JOIN kev k ON k.cve_id=c.id
-            WHERE {' AND '.join(conds)} GROUP BY c.id
-            ORDER BY is_kev DESC, c.cvss DESC, c.published DESC LIMIT 1000""", args).fetchall()
+        f"""WITH hits AS (
+              SELECT f.cve_id, f.device_id dev, NULL srv, lower(d.cpe_vendor) || ':' || lower(d.cpe_product) prod,
+                     NULL ssev, NULL scvss, NULL stitle
+              FROM findings f JOIN devices d ON d.id=f.device_id WHERE f.status='abierta' AND {dcond}
+              UNION ALL
+              SELECT sc.cve_id, NULL, sc.server_id, s.os_name, {src_sev}, sc.src_cvss, sc.src_title
+              FROM server_cves sc JOIN servers s ON s.id=sc.server_id WHERE sc.status='abierta' AND {scond})
+            SELECT * FROM (
+              SELECT h.cve_id id, COALESCE(c.cvss, MAX(h.scvss)) cvss, COALESCE(c.severity, MAX(h.ssev)) severity,
+                     COALESCE(c.description, MAX(h.stitle)) description, c.published,
+                     COUNT(DISTINCT h.dev) n_devices, COUNT(DISTINCT h.srv) n_servers,
+                     (MAX(k.cve_id) IS NOT NULL) is_kev, GROUP_CONCAT(DISTINCT h.prod) products
+              FROM hits h LEFT JOIN cves c ON c.id=h.cve_id LEFT JOIN kev k ON k.cve_id=h.cve_id
+              GROUP BY h.cve_id)
+            {('WHERE ' + ' AND '.join(outer)) if outer else ''}
+            ORDER BY is_kev DESC, cvss DESC, published DESC LIMIT 1000""", dargs + sargs + oargs).fetchall()
     return render_template("cves.html", cves=rows, f={"gravedad": sev, "kev": only_kev, "q": q})
 
 
@@ -776,12 +801,26 @@ def cves():
 def cve_detail(cve_id):
     db = get_db()
     c = db.execute("""SELECT c.*, k.date_added kev_added, k.due_date kev_due, k.ransomware, k.name kev_name
-                      FROM cves c LEFT JOIN kev k ON k.cve_id=c.id WHERE c.id=?""", (cve_id,)).fetchone() or abort(404)
+                      FROM cves c LEFT JOIN kev k ON k.cve_id=c.id WHERE c.id=?""", (cve_id,)).fetchone()
+    if c is None:
+        # CVE que sólo conocemos por un servidor (aún no está en la base local del NVD)
+        sc = db.execute(f"""SELECT sc.cve_id id, sc.src_title description, sc.src_cvss cvss,
+                                   {servers.EFF_SEV_SQL} severity, NULL published, NULL last_modified,
+                                   '' vuln_status, NULL vector, '[]' refs, '[]' configurations,
+                                   k.date_added kev_added, k.due_date kev_due, k.ransomware, k.name kev_name
+                            FROM server_cves sc LEFT JOIN cves c ON 0 LEFT JOIN kev k ON k.cve_id=sc.cve_id
+                            WHERE sc.cve_id=? LIMIT 1""", (cve_id,)).fetchone()
+        c = sc or abort(404)
     cond, args = scope()
     devs = db.execute(
         f"""SELECT d.*, f.status, f.confidence, f.first_seen, f.id finding_id, f.note, COALESCE(cl.name,'') client
            FROM findings f JOIN devices d ON d.id=f.device_id LEFT JOIN clients cl ON cl.id=d.client_id
            WHERE f.cve_id=? AND {cond} ORDER BY f.status, client, d.name""", [cve_id] + args).fetchall()
+    scond, sargs = scope("s")
+    srvs = db.execute(
+        f"""SELECT s.*, sc.status, sc.fix, sc.first_seen, COALESCE(cl.name,'') client
+            FROM server_cves sc JOIN servers s ON s.id=sc.server_id LEFT JOIN clients cl ON cl.id=s.client_id
+            WHERE sc.cve_id=? AND {scond} ORDER BY sc.status, client, s.name""", [cve_id] + sargs).fetchall()
     ranges = []
     for conf in json.loads(c["configurations"] or "[]"):
         for node in conf.get("nodes", []):
@@ -803,7 +842,7 @@ def cve_detail(cve_id):
                     ver += " " + p["update"]
                 ranges.append({"product": f"{p['vendor']}:{p['product']}",
                                "versions": " y ".join(rng) if rng else ("todas" if ver == "*" else ver)})
-    return render_template("cve_detail.html", c=c, devices=devs, refs=json.loads(c["refs"] or "[]"),
+    return render_template("cve_detail.html", c=c, devices=devs, servers=srvs, refs=json.loads(c["refs"] or "[]"),
                            ranges=ranges[:200])
 
 
@@ -1042,12 +1081,229 @@ def export_xlsx():
     extra = [v for k, v in (("Tipo", TYPE_LABELS.get(f["tipo"])), ("Búsqueda", f["q"]), ("Estado", f["estado"])) if v]
     if extra:
         title += " · Filtro: " + ", ".join(extra)
-    data = xl.build(title, rows, findings, accepted, g.user["username"])
+    srv_rows = sorted(_servers_scoped(f["cliente"]), key=_server_sort_key)
+    srv = [{"row": r, "eol": servers.eol_status(r), "stale": servers.is_stale(r), "state": servers.server_state(r)}
+           for r in srv_rows]
+    srv_cves = []
+    if srv_rows:
+        sids = [r["id"] for r in srv_rows]
+        srv_cves = get_db().execute(
+            f"""SELECT sc.*, s.name server, s.os_name, COALESCE(cl.name,'') client, {servers.EFF_SEV_SQL} severity,
+                       COALESCE(c.cvss, sc.src_cvss) cvss, COALESCE(c.description, sc.src_title) description,
+                       (k.cve_id IS NOT NULL) kev
+                FROM server_cves sc JOIN servers s ON s.id=sc.server_id LEFT JOIN clients cl ON cl.id=s.client_id
+                LEFT JOIN cves c ON c.id=sc.cve_id LEFT JOIN kev k ON k.cve_id=sc.cve_id
+                WHERE sc.status='abierta' AND sc.server_id IN ({','.join('?' * len(sids))})
+                ORDER BY client COLLATE NOCASE, s.name COLLATE NOCASE, kev DESC, cvss DESC""", sids).fetchall()
+    data = xl.build(title, rows, findings, accepted, g.user["username"], srv, srv_cves)
     slug = unicodedata.normalize("NFKD", client or "dispositivos").encode("ascii", "ignore").decode()
     slug = re.sub(r"[^A-Za-z0-9]+", "_", slug).strip("_") or "dispositivos"
     return Response(data, mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     headers={"Content-Disposition":
                              f"attachment; filename=NetVuln_{slug}_{date.today().isoformat()}.xlsx"})
+
+
+# ---------------------------------------------------------------- servidores
+AGENT_FILES = {"netvuln-agent.sh", "instalar.sh", "netvuln-agent.ps1", "instalar.ps1"}
+
+
+def _base_url():
+    base = (get_setting("base_url") or "").strip().rstrip("/")
+    if base:
+        return base
+    return f"{'https' if security.is_https() else request.scheme}://{request.host}"
+
+
+def _install_commands(token=None):
+    base = _base_url()
+    t = token or "nv_TU_TOKEN"
+    return {
+        "linux": f"curl -fsSL {base}/agente/instalar.sh | sudo bash -s -- --url {base} --token {t}",
+        "windows": f"& ([scriptblock]::Create((irm {base}/agente/instalar.ps1))) -Url '{base}' -Token '{t}'",
+        "linux_uninstall": f"curl -fsSL {base}/agente/instalar.sh | sudo bash -s -- --uninstall",
+        "windows_uninstall": f"& ([scriptblock]::Create((irm {base}/agente/instalar.ps1))) -Uninstall",
+        "linux_run": "sudo /usr/local/sbin/netvuln-agent",
+        "windows_run": "Start-ScheduledTask -TaskName 'NetVuln Agent'",
+    }
+
+
+def server_or_404(server_id, edit=False):
+    cond, args = scope("s")
+    srv = get_db().execute(f"SELECT * FROM servers s WHERE s.id=? AND {cond}", [server_id] + args).fetchone()
+    if srv is None:
+        abort(404)
+    if edit and not can_edit():
+        abort(403)
+    return srv
+
+
+def _servers_scoped(client_id=None, extra=""):
+    cond, args = scope("s")
+    if client_id:
+        cond += " AND s.client_id=?"
+        args.append(client_id)
+    return get_db().execute(servers.SUMMARY_SQL + f" WHERE {cond} {extra}", args).fetchall()
+
+
+def _server_sort_key(r):
+    return (0 if r["reports"] else 1, -(r["kev"] or 0), -(r["crit"] or 0), -(r["max_cvss"] or 0),
+            -(r["n_security"] or 0), (r["client"] or "").lower(), r["name"].lower())
+
+
+@bp.route("/agente/<name>")
+def agent_file(name):
+    """Scripts del agente (no contienen secretos: el token se pasa al instalarlo)."""
+    if name not in AGENT_FILES:
+        abort(404)
+    with open(os.path.join(os.path.dirname(__file__), "agent", name), encoding="utf-8") as f:
+        data = f.read()
+    if name.endswith(".ps1"):
+        data = data.replace("\n", "\r\n")
+    return Response(data, content_type="text/plain; charset=utf-8",
+                    headers={"Content-Disposition": f"inline; filename={name}"})
+
+
+def _notify_background():
+    try:
+        notify.send_pending()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+@bp.route("/api/agente/informe", methods=["POST"])
+def agent_report():
+    """Recibe el informe del agente. Autenticación: «Authorization: Bearer nv_…» (token por servidor)."""
+    auth = request.headers.get("Authorization", "")
+    token = auth[7:].strip() if auth[:7].lower() == "bearer " else ""
+    ip = g.client_ip
+    key = f"agente:{ip}"
+    if security.wait_seconds(ip, key):
+        return jsonify({"error": "Demasiados intentos con un token no válido; espera 15 minutos"}), 429
+    srv = servers.server_by_token(token)
+    if srv is None:
+        security.record_attempt(ip, key, False, kind="agente")
+        return jsonify({"error": "Token no válido"}), 401
+    if srv["last_report"]:
+        import calendar
+        last = calendar.timegm(time.strptime(srv["last_report"], "%Y-%m-%dT%H:%M:%SZ"))
+        if time.time() - last < 60:
+            return jsonify({"error": "Ya se recibió un informe hace menos de un minuto"}), 429
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "El informe no es un JSON válido"}), 400
+    try:
+        res = servers.ingest_report(srv, data, ip)
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    if res["new_cves"]:
+        threading.Thread(target=_notify_background, daemon=True).start()
+    return jsonify({"ok": True, "servidor": srv["name"], "actualizaciones": res["updates"],
+                    "de_seguridad": res["security"], "cves_nuevas": res["new_cves"]})
+
+
+@bp.route("/servidores")
+@login_required
+def servers_list():
+    client_id = request.args.get("cliente", type=int)
+    estado = request.args.get("estado", "")
+    rows = sorted(_servers_scoped(client_id), key=_server_sort_key)
+    if estado == "pendientes":
+        rows = [r for r in rows if r["n_security"] or r["n_cves"]]
+    elif estado == "sin_informe":
+        rows = [r for r in rows if servers.is_stale(r)]
+    elif estado == "sin_soporte":
+        rows = [r for r in rows if servers.eol_status(r)["state"] in ("eol", "extended")]
+    info = {r["id"]: {"eol": servers.eol_status(r), "stale": servers.is_stale(r), "state": servers.server_state(r)}
+            for r in rows}
+    return render_template("servers.html", servers=rows, info=info, clients=_clients(),
+                           f={"cliente": client_id, "estado": estado})
+
+
+@bp.route("/servidores/nuevo", methods=["GET", "POST"])
+@edit_required
+def server_new():
+    if request.method == "POST":
+        name = request.form.get("name", "").strip()[:120]
+        client_id = request.form.get("client_id", type=int)
+        if not name:
+            flash("El nombre es obligatorio.", "error")
+        elif not _client_allowed(client_id) or (client_id is None and not is_admin()):
+            flash("Elige uno de tus clientes.", "error")
+        else:
+            token, h, hint = servers.new_token()
+            db = get_db()
+            cur = db.execute("""INSERT INTO servers(client_id, name, notes, token_hash, token_hint, created_at)
+                                VALUES(?,?,?,?,?,?)""",
+                             (client_id, name, request.form.get("notes", "").strip()[:2000], h, hint, now_iso()))
+            db.commit()
+            srv = db.execute("SELECT * FROM servers WHERE id=?", (cur.lastrowid,)).fetchone()
+            return render_template("server_token.html", s=srv, cmd=_install_commands(token), new=True)
+    return render_template("server_form.html", s={"client_id": request.args.get("cliente", type=int)},
+                           clients=_clients())
+
+
+@bp.route("/servidores/<int:server_id>")
+@login_required
+def server_detail(server_id):
+    server_or_404(server_id)
+    db = get_db()
+    s_ = _servers_scoped(extra=f"AND s.id={int(server_id)}")[0]
+    tab = request.args.get("ver", "cves")
+    cves = db.execute(
+        f"""SELECT sc.*, {servers.EFF_SEV_SQL} severity, COALESCE(c.cvss, sc.src_cvss) cvss,
+                   COALESCE(c.description, sc.src_title) description, c.published,
+                   (k.cve_id IS NOT NULL) is_kev, k.date_added kev_added
+            FROM server_cves sc LEFT JOIN cves c ON c.id=sc.cve_id LEFT JOIN kev k ON k.cve_id=sc.cve_id
+            WHERE sc.server_id=? AND sc.status=? ORDER BY is_kev DESC, COALESCE(c.cvss, sc.src_cvss) DESC, sc.cve_id DESC""",
+        (server_id, "resuelta" if tab == "resueltas" else "abierta")).fetchall()
+    updates = db.execute("SELECT * FROM server_updates WHERE server_id=? ORDER BY security DESC, name",
+                         (server_id,)).fetchall()
+    n_resolved = db.execute("SELECT COUNT(*) FROM server_cves WHERE server_id=? AND status='resuelta'",
+                            (server_id,)).fetchone()[0]
+    return render_template("server_detail.html", s=s_, cves=cves, updates=updates, tab=tab, n_resolved=n_resolved,
+                           eol=servers.eol_status(s_), stale=servers.is_stale(s_), clients=_clients(),
+                           warnings=json.loads(s_["warnings"] or "[]"), cmd=_install_commands(),
+                           json_loads=json.loads)
+
+
+@bp.route("/servidores/<int:server_id>/editar", methods=["POST"])
+@login_required
+def server_edit(server_id):
+    server_or_404(server_id, edit=True)
+    name = request.form.get("name", "").strip()[:120]
+    client_id = request.form.get("client_id", type=int)
+    if not name or not _client_allowed(client_id) or (client_id is None and not is_admin()):
+        flash("Revisa el nombre y el cliente.", "error")
+    else:
+        db = get_db()
+        db.execute("UPDATE servers SET name=?, client_id=?, notes=? WHERE id=?",
+                   (name, client_id, request.form.get("notes", "").strip()[:2000], server_id))
+        db.commit()
+        flash("Servidor actualizado.", "ok")
+    return redirect(url_for("main.server_detail", server_id=server_id))
+
+
+@bp.route("/servidores/<int:server_id>/token", methods=["POST"])
+@login_required
+def server_token(server_id):
+    server_or_404(server_id, edit=True)
+    token, h, hint = servers.new_token()
+    db = get_db()
+    db.execute("UPDATE servers SET token_hash=?, token_hint=? WHERE id=?", (h, hint, server_id))
+    db.commit()
+    srv = db.execute("SELECT * FROM servers WHERE id=?", (server_id,)).fetchone()
+    return render_template("server_token.html", s=srv, cmd=_install_commands(token), new=False)
+
+
+@bp.route("/servidores/<int:server_id>/borrar", methods=["POST"])
+@login_required
+def server_delete(server_id):
+    server_or_404(server_id, edit=True)
+    db = get_db()
+    db.execute("DELETE FROM servers WHERE id=?", (server_id,))
+    db.commit()
+    flash("Servidor eliminado. Desinstala también el agente del servidor (su token ya no vale).", "ok")
+    return redirect(url_for("main.servers_list"))
 
 
 # ---------------------------------------------------------------- API auxiliar

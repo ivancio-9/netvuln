@@ -42,6 +42,35 @@ Te dice qué equipo está afectado, con un botón para entrar a gestionarlo y ot
 
 Los datos (base SQLite) se guardan en el volumen `netvuln-data`. Para copias de seguridad basta con copiar `/data/netvuln.db`.
 
+## Servidores Linux y Windows
+
+En **Servidores → + Servidor** creas la ficha y NetVuln te da un comando de una línea para instalar el agente:
+
+- **Linux** (Ubuntu, Debian, CentOS, RHEL, Rocky, Alma), como root:
+  `curl -fsSL https://TU-NETVULN/agente/instalar.sh | sudo bash -s -- --url https://TU-NETVULN --token nv_…`
+- **Windows Server** (PowerShell como Administrador):
+  `& ([scriptblock]::Create((irm https://TU-NETVULN/agente/instalar.ps1))) -Url 'https://TU-NETVULN' -Token 'nv_…'`
+
+El agente es un único script (bash o PowerShell, sin dependencias) que se ejecuta cada noche con systemd/cron o el
+Programador de tareas. Sólo **envía** a NetVuln las actualizaciones pendientes: no abre puertos ni acepta órdenes, y
+NetVuln no guarda credenciales de tus servidores. Cada servidor tiene su propio token (se puede regenerar).
+
+Cómo se sabe qué CVE corrige cada actualización:
+
+| Sistema | Fuente |
+|---|---|
+| Ubuntu / Debian | Changelog de cada paquete pendiente, desde la versión instalada |
+| RHEL / Rocky / Alma | Avisos de seguridad de la distribución (`dnf updateinfo --with-cve`) |
+| CentOS Stream | Changelog de las actualizaciones (`dnf changelog --upgrades`); CentOS no publica avisos |
+| Windows Server | Compilación instalada frente a los boletines mensuales de Microsoft (MSRC, campo *FixedBuild*) |
+
+También avisa de **sistemas sin soporte** (datos de endoflife.date: p. ej. CentOS 7 o Debian 11), de **reinicios
+pendientes** y de servidores que llevan **más de 3 días sin informar**. Los servidores aparecen en el panel, en el
+Excel de cada cliente y en los avisos por email. La primera evaluación de un servidor no genera emails; sólo lo que
+aparezca después.
+
+Para quitar el agente: el mismo comando con `--uninstall` (Linux) o `-Uninstall` (Windows).
+
 ## Seguridad
 
 - Contraseñas con *scrypt*, mínimo 10 caracteres; al cambiarla se cierran las demás sesiones.

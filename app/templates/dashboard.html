@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import sev, counts, enter %}
+{% from "_macros.html" import sev, counts, enter, server_state %}
 {% block title %}Panel{% endblock %}
 {% block content %}
 <div class="head">
@@ -40,6 +40,10 @@
   <div class="stat crit"><div class="n">{{ stats.crit }}</div><div class="l">CVE críticas abiertas</div></div>
   <div class="stat high"><div class="n">{{ stats.high }}</div><div class="l">CVE altas abiertas</div></div>
   <div class="stat kev"><div class="n">{{ stats.kev }}</div><div class="l">Equipos con CVE explotada (KEV)</div></div>
+  {% if stats.servers %}
+  <div class="stat high"><div class="n">{{ stats.srv_pending }}<span class="small" style="font-weight:400"> / {{ stats.servers }}</span></div><div class="l">Servidores con parches de seguridad pendientes</div></div>
+  {% if stats.srv_eol %}<div class="stat crit"><div class="n">{{ stats.srv_eol }}</div><div class="l">Servidores con sistema sin soporte</div></div>{% endif %}
+  {% endif %}
 </div>
 
 <h2>Dispositivos que hay que actualizar</h2>
@@ -64,6 +68,22 @@
   {% elif stats.pending %}Descargando CVEs de {{ stats.pending }} dispositivo(s)…
   {% else %}Ningún dispositivo tiene CVEs abiertas. 🎉{% endif %}
 </div>
+{% endif %}
+
+{% if srv_attention %}
+<h2>Servidores que requieren atención</h2>
+<div class="tbl"><table>
+  <tr><th>Cliente</th><th>Servidor</th><th>Sistema</th><th>Pendientes</th><th>Estado</th></tr>
+  {% for s in srv_attention %}
+  <tr>
+    <td>{{ s.client or '—' }}</td>
+    <td><a href="{{ url_for('main.server_detail', server_id=s.id) }}"><b>{{ s.name }}</b></a></td>
+    <td>{{ s.os_name or '—' }}</td>
+    <td>{{ s.n_updates }}{% if s.n_security %} <span class="small">({{ s.n_security }} de seguridad)</span>{% endif %}</td>
+    <td>{{ server_state(s, srv_info[s.id]) }}</td>
+  </tr>
+  {% endfor %}
+</table></div>
 {% endif %}
 
 <div class="cols" style="margin-top:8px">

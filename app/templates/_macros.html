@@ -24,3 +24,21 @@
 {% set url = d.mgmt_url or ('https://' ~ d.ip if d.ip else '') %}
 {% if url and (url.lower().startswith('http://') or url.lower().startswith('https://')) %}<a class="btn sm go" href="{{ url }}" target="_blank" rel="noopener">Entrar ↗</a>{% endif %}
 {%- endmacro %}
+
+{% macro eol_badge(e) -%}
+{% if e.state == 'eol' %}<span class="badge b-CRITICAL" title="{{ e.text }}">Sin soporte</span>
+{% elif e.state == 'extended' %}<span class="badge b-warn" title="{{ e.text }}">Soporte extendido</span>
+{% elif e.state == 'soon' %}<span class="badge b-warn" title="{{ e.text }}">Fin de soporte cerca</span>{% endif %}
+{%- endmacro %}
+
+{% macro server_state(s, i) -%}
+{% if not s.reports %}<span class="badge b-grey">Esperando primer informe</span>
+{% else %}
+  {% if s.n_cves %}{{ counts(s) }}{% elif s.n_security %}<span class="badge b-HIGH">{{ s.n_security }} de seguridad</span>
+  {% elif s.n_updates %}<span class="badge b-outline">{{ s.n_updates }} sin CVE</span>
+  {% else %}<span class="badge b-ok">Al día</span>{% endif %}
+  {% if s.reboot_required %}<span class="badge b-warn" title="Hay actualizaciones instaladas que requieren reiniciar">Reinicio pendiente</span>{% endif %}
+  {% if i.stale %}<span class="badge b-grey" title="Último informe: {{ s.last_report|dt }}">Sin informar</span>{% endif %}
+{% endif %}
+{{ eol_badge(i.eol) }}
+{%- endmacro %}

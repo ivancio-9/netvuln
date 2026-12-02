@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% from "_macros.html" import server_state %}
+{% block title %}Servidores{% endblock %}
+{% block content %}
+<div class="head">
+  <div><h1>Servidores</h1><p class="sub">Actualizaciones pendientes de tus servidores Linux y Windows y los CVE que corrigen.</p></div>
+  <div class="actions">
+    <a class="btn go" href="{{ url_for('main.export_xlsx', cliente=f.cliente or '') }}">⬇ Exportar a Excel</a>
+    {% if can_edit %}<a class="btn primary" href="{{ url_for('main.server_new', cliente=f.cliente or '') }}">+ Servidor</a>{% endif %}
+  </div>
+</div>
+<form class="filters" method="get">
+  <select name="cliente" data-autosubmit><option value="">Todos los clientes</option>
+    {% for c in clients %}<option value="{{ c.id }}" {{ 'selected' if c.id==f.cliente }}>{{ c.name }}</option>{% endfor %}</select>
+  <select name="estado" data-autosubmit>
+    <option value="">Cualquier estado</option>
+    <option value="pendientes" {{ 'selected' if f.estado=='pendientes' }}>Con parches de seguridad pendientes</option>
+    <option value="sin_informe" {{ 'selected' if f.estado=='sin_informe' }}>Sin informar en {{ 3 }}+ días</option>
+    <option value="sin_soporte" {{ 'selected' if f.estado=='sin_soporte' }}>Sistema sin soporte</option>
+  </select>
+</form>
+{% if servers %}
+<div class="tbl"><table>
+  <tr><th>Cliente</th><th>Servidor</th><th>Sistema</th><th>Pendientes</th><th>Estado</th><th>Último informe</th></tr>
+  {% for s in servers %}{% set i = info[s.id] %}
+  <tr>
+    <td>{{ s.client or '—' }}</td>
+    <td><a href="{{ url_for('main.server_detail', server_id=s.id) }}"><b>{{ s.name }}</b></a>{% if s.hostname and s.hostname != s.name %}<div class="small mono">{{ s.hostname }}</div>{% endif %}</td>
+    <td>{{ s.os_name or '—' }}<div class="small mono">{{ s.build or s.kernel or '' }}</div></td>
+    <td>{% if s.reports %}<b>{{ s.n_updates }}</b>{% if s.n_security %} <span class="small">({{ s.n_security }} de seguridad)</span>{% endif %}{% else %}—{% endif %}</td>
+    <td>{{ server_state(s, i) }}</td>
+    <td class="small">{{ s.last_report|dt or 'Nunca' }}</td>
+  </tr>
+  {% endfor %}
+</table></div>
+{% else %}
+<div class="card empty">{% if f.cliente or f.estado %}No hay servidores con esos filtros.{% else %}Aún no hay servidores.{% if can_edit %} <a href="{{ url_for('main.server_new') }}">Añade el primero</a>: te daremos un comando para instalar el agente.{% endif %}{% endif %}</div>
+{% endif %}
+{% endblock %}

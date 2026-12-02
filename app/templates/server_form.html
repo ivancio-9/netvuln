@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}Nuevo servidor{% endblock %}
+{% block content %}
+<h1>Nuevo servidor</h1>
+<p class="sub">Al guardarlo te daremos un comando para instalar el agente en el servidor (Linux o Windows).</p>
+<form method="post" class="card" style="max-width:640px">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  <div class="grid">
+    <div class="field"><label>Nombre *</label><input name="name" required maxlength="120" placeholder="SRV-ERP" autofocus></div>
+    <div class="field"><label>Cliente</label>
+      <select name="client_id" {{ '' if is_admin else 'required' }}>{% if is_admin %}<option value="">— Sin cliente —</option>{% endif %}
+        {% for c in clients %}<option value="{{ c.id }}" {{ 'selected' if c.id==s.client_id }}>{{ c.name }}</option>{% endfor %}</select></div>
+  </div>
+  <div class="field" style="margin-top:12px"><label>Notas</label><textarea name="notes" rows="3"></textarea></div>
+  <button class="btn primary" style="margin-top:14px">Crear y ver el comando de instalación</button>
+</form>
+{% endblock %}

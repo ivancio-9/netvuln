@@ -14,6 +14,7 @@
   <nav>
     <a href="{{ url_for('main.dashboard') }}" class="{{ 'on' if ep=='main.dashboard' }}">Panel</a>
     <a href="{{ url_for('main.devices') }}" class="{{ 'on' if ep.startswith('main.device') }}">Dispositivos</a>
+    <a href="{{ url_for('main.servers_list') }}" class="{{ 'on' if ep.startswith('main.server') }}">Servidores</a>
     <a href="{{ url_for('main.cves') }}" class="{{ 'on' if ep.startswith('main.cve') }}">CVEs</a>
     <a href="{{ url_for('main.clients') }}" class="{{ 'on' if ep=='main.clients' }}">Clientes</a>
     {% if can_edit %}<a href="{{ url_for('main.import_csv') }}" class="{{ 'on' if ep=='main.import_csv' }}">Importar CSV</a>{% endif %}

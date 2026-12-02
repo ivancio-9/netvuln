@@ -14,6 +14,8 @@ HEAD_FILL = PatternFill("solid", fgColor="1F2A3A")
 HEAD_FONT = Font(bold=True, color="FFFFFF")
 THIN = Border(bottom=Side(style="thin", color="E2E6EC"))
 STATE_STYLE = {
+    "Esperando primer informe": ("F1F3F6", "677285"),
+    "Actualizaciones no de seguridad": ("EEF4FF", "1E3A8A"),
     "Actualizar urgente": ("FDE2E7", "8D0F2F"),
     "Actualizar": ("FFE8D6", "8A3A00"),
     "Pendiente de revisar": ("FFF3D6", "7A4700"),
@@ -70,7 +72,7 @@ def _sev_cell(cell, sev):
         cell.font = Font(bold=True, color="FFFFFF")
 
 
-def build(title, devices, findings, accepted, generated_by):
+def build(title, devices, findings, accepted, generated_by, servers=(), server_cves=()):
     wb = Workbook()
     now = datetime.now()
 
@@ -98,6 +100,17 @@ def build(title, devices, findings, accepted, generated_by):
         ("Explotadas activamente (CISA KEV)", sum(d["kev"] or 0 for d in devices)),
         ("Riesgos aceptados", len(accepted)),
         ("", ""),
+    ]
+    if servers:
+        info += [
+            ("Servidores", len(servers)),
+            ("Servidores con parches de seguridad pendientes", sum(1 for x in servers if x["row"]["n_security"] or x["row"]["n_cves"])),
+            ("CVE pendientes en servidores", sum(x["row"]["n_cves"] or 0 for x in servers)),
+            ("Servidores con sistema sin soporte", sum(1 for x in servers if x["eol"]["state"] in ("eol", "extended"))),
+            ("Servidores sin informar 3+ días", sum(1 for x in servers if x["stale"])),
+            ("", ""),
+        ]
+    info += [
         ("Estado de los dispositivos", ""),
     ] + [(f"  · {k}", states.get(k, 0)) for k in STATE_STYLE if states.get(k)]
     for i, (k, v) in enumerate(info, start=4):
@@ -171,6 +184,45 @@ def build(title, devices, findings, accepted, generated_by):
                 c.hyperlink, c.value, c.font = c.value, "Ver en NVD", Font(color="2563EB", underline="single")
         if not rows:
             ws.cell(row=2, column=1, value="Nada pendiente." if name == "CVE pendientes" else "Ninguno.")
+
+    # ---------------- Servidores
+    if servers:
+        ws = wb.create_sheet("Servidores")
+        sh = ["Cliente", "Servidor", "Equipo", "Sistema", "Compilación / kernel", "Soporte del sistema", "Estado",
+              "Actualizaciones pendientes", "De seguridad", "CVE pendientes", "Críticas", "Altas", "Explotadas (KEV)",
+              "Reinicio pendiente", "Último parcheo", "Último informe", "Notas"]
+        rows = []
+        for x in servers:
+            r = x["row"]
+            rows.append([r["client"] or "", r["name"], r["hostname"] or "", r["os_name"] or "", r["build"] or r["kernel"] or "",
+                         x["eol"].get("text", ""), x["state"] + (" · sin informar" if x["stale"] and r["reports"] else ""),
+                         r["n_updates"], r["n_security"], r["n_cves"], r["crit"], r["high"], r["kev"],
+                         "Sí" if r["reboot_required"] else "", r["last_patch"] or "",
+                         (r["last_report"] or "").replace("T", " ").replace("Z", "")[:16], r["notes"] or ""])
+        _sheet(ws, sh, rows, [20, 20, 18, 30, 20, 36, 24, 12, 11, 10, 9, 9, 10, 10, 22, 16, 30])
+        for i, x in enumerate(servers, start=2):
+            st = STATE_STYLE.get(x["state"])
+            if st:
+                c = ws.cell(row=i, column=7)
+                c.fill, c.font = PatternFill("solid", fgColor=st[0]), Font(bold=True, color=st[1])
+            if x["eol"]["state"] in ("eol", "extended"):
+                c = ws.cell(row=i, column=6)
+                c.fill, c.font = PatternFill("solid", fgColor="FDE2E7"), Font(bold=True, color="8D0F2F")
+        ws = wb.create_sheet("Servidores - CVE")
+        sh = ["Cliente", "Servidor", "Sistema", "CVE", "Gravedad", "CVSS", "Explotada (KEV)", "Se corrige con",
+              "Detectada", "Descripción", "Más información"]
+        rows = [[c["client"] or "", c["server"], c["os_name"] or "", c["cve_id"], SEV_ES.get(c["severity"] or "", "Sin puntuar"),
+                 c["cvss"], "Sí" if c["kev"] else "", c["fix"] or "", (c["first_seen"] or "")[:10],
+                 c["description"] or "", f"https://nvd.nist.gov/vuln/detail/{c['cve_id']}"] for c in server_cves]
+        _sheet(ws, sh, rows, [20, 20, 28, 17, 11, 7, 10, 30, 11, 70, 14])
+        for i, c in enumerate(server_cves, start=2):
+            _sev_cell(ws.cell(row=i, column=5), c["severity"])
+            if c["kev"]:
+                ws.cell(row=i, column=7).font = Font(bold=True, color="7B1FA2")
+            cell = ws.cell(row=i, column=11)
+            cell.hyperlink, cell.value, cell.font = cell.value, "Ver en NVD", Font(color="2563EB", underline="single")
+        if not rows:
+            ws.cell(row=2, column=1, value="Nada pendiente.")
 
     buf = io.BytesIO()
     wb.save(buf)

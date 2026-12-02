@@ -88,3 +88,4 @@ details summary{cursor:pointer;color:var(--accent)}
 details.inline{display:inline-block}
 details.inline>summary{list-style:none}
 details.inline>summary::-webkit-details-marker{display:none}
+pre.cmd{white-space:pre-wrap;word-break:break-all;background:#0f1722;color:#e6edf3;padding:12px 14px;border-radius:8px;font-size:12.5px;cursor:text;margin:6px 0}

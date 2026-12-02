@@ -310,6 +310,19 @@ def _sync_once(only_product_ids, msgs, errors):
                 errors.append(f"{p['vendor']}:{p['product']}: {e}")
     progress.update(phase="Cruzando con el inventario", done=0, total=0)
     msgs.append(f"{matcher.recompute_all(notify_cves)} hallazgos nuevos")
+    # Servidores: fin de soporte de cada sistema y boletines de Microsoft para Windows
+    from . import servers
+    if db.execute("SELECT 1 FROM servers LIMIT 1").fetchone():
+        progress.update(phase="Actualizando datos de servidores", done=0, total=0)
+        try:
+            servers.sync_eol()
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"Fin de soporte: {e}")
+        try:
+            msgs.append(servers.sync_msrc())
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"MSRC: {e}")
+        msgs.append(f"{servers.recompute_all(notify=True)} CVE nuevas en servidores")
     try:
         sent = notify.send_pending()
         if sent:

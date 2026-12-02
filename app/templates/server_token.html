@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}Instalar agente{% endblock %}
+{% block content %}
+<h1>{{ 'Servidor creado: ' if new else 'Nuevo token para ' }}{{ s.name }}</h1>
+<div class="banner"><b>Copia ahora el comando:</b> el token sólo se muestra esta vez. Si lo pierdes, genera uno nuevo desde la ficha del servidor.
+  {% if not new %}El token anterior ya no funciona: vuelve a ejecutar el comando de instalación en el servidor.{% endif %}</div>
+
+<div class="card">
+  <b>🐧 Linux</b> <span class="small">(Ubuntu, Debian, CentOS, RHEL, Rocky, Alma)</span>
+  <p class="small">Ejecútalo en el servidor como root o con sudo:</p>
+  <pre class="mono cmd" data-select-all>{{ cmd.linux }}</pre>
+</div>
+<div class="card">
+  <b>🪟 Windows Server</b>
+  <p class="small">Abre <b>PowerShell como Administrador</b> y pega:</p>
+  <pre class="mono cmd" data-select-all>{{ cmd.windows }}</pre>
+</div>
+<div class="card small">
+  <b>Qué hace el instalador</b>
+  <ul style="margin:6px 0 0;padding-left:18px;line-height:1.6">
+    <li>Guarda el script del agente y el token (sólo legibles por root / administradores).</li>
+    <li>Programa una ejecución diaria de madrugada (systemd o cron en Linux, Programador de tareas en Windows).</li>
+    <li>Envía el primer informe al momento. El agente sólo envía datos a NetVuln: no abre puertos ni acepta órdenes.</li>
+  </ul>
+</div>
+<a class="btn primary" href="{{ url_for('main.server_detail', server_id=s.id) }}">Ir a la ficha del servidor</a>
+{% endblock %}

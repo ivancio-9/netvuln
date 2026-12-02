@@ -1,0 +1,105 @@
+{% extends "base.html" %}
+{% from "_macros.html" import sev, counts, eol_badge %}
+{% block title %}{{ s.name }}{% endblock %}
+{% block content %}
+<div class="head">
+  <div>
+    <h1>{{ s.name }}</h1>
+    <p class="sub">{{ s.client or 'Sin cliente' }} · {{ s.os_name or 'Sistema desconocido' }} {{ eol_badge(eol) }}</p>
+  </div>
+</div>
+
+{% if not s.reports %}
+<div class="banner info">Este servidor aún no ha enviado ningún informe. Instala el agente con el comando que se mostró al crearlo
+  {% if can_edit %}o genera uno nuevo más abajo{% endif %}.</div>
+{% elif stale %}
+<div class="banner">El último informe es del {{ s.last_report|dt }} UTC. Comprueba que el servidor está encendido y que la tarea programada del agente funciona.</div>
+{% endif %}
+{% if eol.state in ('eol', 'extended') %}<div class="banner" style="background:#fdecef;border-color:#f3bccb;color:#8d0f2f"><b>{{ eol.text }}.</b> Aunque instales todo lo pendiente, seguirán apareciendo vulnerabilidades sin corregir: planifica la migración a una versión con soporte.</div>{% endif %}
+{% for w in warnings %}<div class="banner">Aviso del agente: {{ w }}</div>{% endfor %}
+
+<div class="cols">
+  <div>
+    <div class="card">
+      <dl class="kv">
+        <dt>Equipo</dt><dd class="mono">{{ s.hostname or '—' }}</dd>
+        <dt>Sistema</dt><dd>{{ s.os_name or '—' }}</dd>
+        <dt>{{ 'Compilación' if s.os_family=='windows' else 'Kernel' }}</dt><dd class="mono">{{ s.build or s.kernel or '—' }}</dd>
+        <dt>Soporte</dt><dd>{{ eol.text or '—' }}</dd>
+        <dt>Pendientes</dt><dd><b>{{ s.n_updates }}</b> actualizaciones, {{ s.n_security }} de seguridad</dd>
+        <dt>CVE abiertas</dt><dd>{% if s.n_cves %}{{ counts(s) }}{% else %}0{% endif %}</dd>
+        <dt>Reinicio</dt><dd>{% if s.reboot_required %}<span class="badge b-warn">Pendiente</span>{% else %}No{% endif %}</dd>
+        <dt>Último parcheo</dt><dd>{{ s.last_patch or '—' }}</dd>
+        <dt>Último informe</dt><dd>{{ (s.last_report|dt ~ ' UTC') if s.last_report else 'Nunca' }}{% if s.last_report_ip %} <span class="small">desde {{ s.last_report_ip }}</span>{% endif %}</dd>
+        <dt>Origen de CVE</dt><dd class="small">{{ {'changelog':'Changelog de los paquetes','updateinfo':'Avisos de seguridad de la distribución','msrc':'Boletines de Microsoft (MSRC)','none':'No disponible'}.get(s.cve_source, s.cve_source or '—') }}</dd>
+        <dt>Agente</dt><dd class="small">{{ s.agent_version or '—' }} · token {{ s.token_hint }}</dd>
+      </dl>
+      {% if s.notes %}<p class="small" style="white-space:pre-wrap;margin-top:12px">{{ s.notes }}</p>{% endif %}
+    </div>
+    <div class="card small">
+      <b>Agente</b>
+      <p>Para forzar un informe ahora: <span class="mono">{{ cmd.linux_run if s.os_family!='windows' else cmd.windows_run }}</span></p>
+      <details><summary>Desinstalar el agente</summary>
+        <p>Linux:</p><pre class="mono cmd" data-select-all>{{ cmd.linux_uninstall }}</pre>
+        <p>Windows (PowerShell como Administrador):</p><pre class="mono cmd" data-select-all>{{ cmd.windows_uninstall }}</pre></details>
+      {% if can_edit %}
+      <details style="margin-top:8px"><summary>Editar o reinstalar</summary>
+        <form method="post" action="{{ url_for('main.server_edit', server_id=s.id) }}" style="display:grid;gap:6px;margin-top:8px">
+          <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+          <input name="name" value="{{ s.name }}" required maxlength="120">
+          <select name="client_id">{% if is_admin %}<option value="">— Sin cliente —</option>{% endif %}
+            {% for c in clients %}<option value="{{ c.id }}" {{ 'selected' if c.id==s.client_id }}>{{ c.name }}</option>{% endfor %}</select>
+          <textarea name="notes" rows="2" placeholder="Notas">{{ s.notes }}</textarea>
+          <button class="btn sm primary">Guardar</button>
+        </form>
+        <form method="post" action="{{ url_for('main.server_token', server_id=s.id) }}" style="margin-top:10px"
+              data-confirm="Se generará un token nuevo y el actual dejará de funcionar. ¿Seguir?">
+          <input type="hidden" name="csrf" value="{{ csrf_token() }}"><button class="btn sm">Nuevo token / comando de instalación</button></form>
+        <form method="post" action="{{ url_for('main.server_delete', server_id=s.id) }}" style="margin-top:10px"
+              data-confirm="¿Eliminar {{ s.name }} de NetVuln?">
+          <input type="hidden" name="csrf" value="{{ csrf_token() }}"><button class="btn sm danger">Eliminar servidor</button></form>
+      </details>
+      {% endif %}
+    </div>
+  </div>
+  <div>
+    <div class="tabs">
+      <a href="?ver=cves" class="{{ 'on' if tab=='cves' }}">CVE pendientes ({{ s.n_cves }})</a>
+      <a href="?ver=actualizaciones" class="{{ 'on' if tab=='actualizaciones' }}">Actualizaciones ({{ s.n_updates }})</a>
+      <a href="?ver=resueltas" class="{{ 'on' if tab=='resueltas' }}">Resueltas ({{ n_resolved }})</a>
+    </div>
+    {% if tab == 'actualizaciones' %}
+      {% if updates %}
+      <div class="tbl"><table>
+        <tr><th>{{ 'Actualización' if s.os_family=='windows' else 'Paquete' }}</th><th>{{ 'KB' if s.os_family=='windows' else 'Versión' }}</th><th>Tipo</th><th>CVE</th></tr>
+        {% for u in updates %}{% set uc = json_loads(u.cves or '[]') %}
+        <tr>
+          <td>{{ u.name }}</td>
+          <td class="mono small">{% if s.os_family=='windows' %}{{ u.kb }}{% else %}{{ u.current_version }} → <b>{{ u.new_version }}</b>{% endif %}</td>
+          <td>{% if u.security %}<span class="badge b-HIGH">Seguridad{% if u.severity %} · {{ u.severity }}{% endif %}</span>{% else %}<span class="small">Normal</span>{% endif %}</td>
+          <td class="small">{% for c in uc[:8] %}<a class="mono" href="{{ url_for('main.cve_detail', cve_id=c) }}">{{ c }}</a>{{ ', ' if not loop.last }}{% endfor %}{% if uc|length > 8 %} y {{ uc|length - 8 }} más{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </table></div>
+      {% else %}<div class="card empty">{{ 'No hay actualizaciones pendientes. ✅' if s.reports else 'Sin datos todavía.' }}</div>{% endif %}
+    {% else %}
+      {% if cves %}
+      <div class="tbl"><table>
+        <tr><th>CVE</th><th>Gravedad</th><th>Descripción</th><th>Se corrige con</th></tr>
+        {% for c in cves %}
+        <tr>
+          <td style="white-space:nowrap"><a class="mono" href="{{ url_for('main.cve_detail', cve_id=c.cve_id) }}"><b>{{ c.cve_id }}</b></a>
+            {% if c.is_kev %}<br><span class="badge b-kev" title="En el catálogo KEV de CISA desde {{ c.kev_added }}">Explotada (KEV)</span>{% endif %}
+            {% if c.published %}<br><span class="small">Publicada {{ c.published|date }}</span>{% endif %}
+            {% if tab=='resueltas' %}<br><span class="small">Resuelta {{ c.resolved_at|date }}</span>{% endif %}</td>
+          <td>{{ sev(c.severity, c.cvss) }}</td>
+          <td><div class="desc clip">{{ c.description or '—' }}</div></td>
+          <td class="small mono">{{ c.fix }}</td>
+        </tr>
+        {% endfor %}
+      </table></div>
+      {% else %}<div class="card empty">{% if tab=='resueltas' %}Nada aquí todavía.{% elif s.reports %}No hay CVE pendientes. ✅{% else %}Sin datos todavía.{% endif %}</div>{% endif %}
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

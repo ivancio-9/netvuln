@@ -68,9 +68,22 @@ def send_email(subject, html, text, to=None):
             s.send_message(msg)
 
 
-def _build(rows):
+def _table(head, trs):
+    return ("<table border=1 cellpadding=6 cellspacing=0 style='border-collapse:collapse;font-family:sans-serif;"
+            "font-size:13px;margin-bottom:18px'><tr>" + "".join(f"<th>{h}</th>" for h in head) + "</tr>"
+            + "".join(trs) + "</table>")
+
+
+def _cve_cells(r):
+    return (f"<td><a href='https://nvd.nist.gov/vuln/detail/{r['cve_id']}'>{r['cve_id']}</a>"
+            f"{' <b style=color:#b00>KEV</b>' if r['kev'] else ''}</td>"
+            f"<td>{escape(r['severity'] or '-')} {r['cvss'] or ''}</td>"
+            f"<td><small>{escape((r['description'] or '')[:220])}</small></td>")
+
+
+def _build(rows, srows=()):
     base = (get_setting("base_url") or "").rstrip("/")
-    lines, trs = [], []
+    lines, trs, strs = [], [], []
     for r in rows:
         link = f"{base}/dispositivos/{r['device_id']}" if base else ""
         lines.append(f"- [{r['client']}] {r['device']} ({r['vendor']} {r['model']} {r['version']}): "
@@ -78,26 +91,35 @@ def _build(rows):
         dev = escape(r["device"])
         if link:
             dev = f'<a href="{escape(link)}">{dev}</a>'
-        trs.append(
-            f"<tr><td>{escape(r['client'])}</td><td>{dev}<br><small>{escape(r['vendor'] or '')} "
-            f"{escape(r['model'] or '')} · v{escape(r['version'] or '')}</small></td>"
-            f"<td><a href='https://nvd.nist.gov/vuln/detail/{r['cve_id']}'>{r['cve_id']}</a>"
-            f"{' <b style=color:#b00>KEV</b>' if r['kev'] else ''}</td>"
-            f"<td>{escape(r['severity'] or '-')} {r['cvss'] or ''}</td>"
-            f"<td><small>{escape((r['description'] or '')[:220])}</small></td></tr>")
-    html = ("<h2>NetVuln: nuevas vulnerabilidades en tus dispositivos</h2>"
-            "<table border=1 cellpadding=6 cellspacing=0 style='border-collapse:collapse;font-family:sans-serif;font-size:13px'>"
-            "<tr><th>Cliente</th><th>Dispositivo</th><th>CVE</th><th>Gravedad</th><th>Descripción</th></tr>"
-            + "".join(trs) + "</table>")
-    n_dev = len({r["device_id"] for r in rows})
-    clients = sorted({r["client"] for r in rows})
+        trs.append(f"<tr><td>{escape(r['client'])}</td><td>{dev}<br><small>{escape(r['vendor'] or '')} "
+                   f"{escape(r['model'] or '')} · v{escape(r['version'] or '')}</small></td>" + _cve_cells(r) + "</tr>")
+    for r in srows:
+        link = f"{base}/servidores/{r['server_id']}" if base else ""
+        lines.append(f"- [{r['client']}] servidor {r['server']} ({r['os_name']}): {r['cve_id']} "
+                     f"{r['severity'] or ''}{' KEV' if r['kev'] else ''} → instalar {r['fix'] or ''} {link}")
+        srv = escape(r["server"])
+        if link:
+            srv = f'<a href="{escape(link)}">{srv}</a>'
+        strs.append(f"<tr><td>{escape(r['client'])}</td><td>{srv}<br><small>{escape(r['os_name'] or '')}</small></td>"
+                    + _cve_cells(r) + f"<td><small>{escape(r['fix'] or '')}</small></td></tr>")
+    html = "<h2>NetVuln: nuevas vulnerabilidades</h2>"
+    if trs:
+        html += "<h3>Dispositivos de red</h3>" + _table(
+            ["Cliente", "Dispositivo", "CVE", "Gravedad", "Descripción"], trs)
+    if strs:
+        html += "<h3>Servidores (actualizaciones pendientes)</h3>" + _table(
+            ["Cliente", "Servidor", "CVE", "Gravedad", "Descripción", "Se corrige con"], strs)
+    targets = {("d", r["device_id"]) for r in rows} | {("s", r["server_id"]) for r in srows}
+    clients = sorted({r["client"] for r in list(rows) + list(srows)})
     who = clients[0] if len(clients) == 1 else f"{len(clients)} clientes"
-    subject = f"[NetVuln] {len(rows)} CVE nuevas afectan a {n_dev} dispositivo(s) de {who}"
+    total = len(rows) + len(srows)
+    subject = f"[NetVuln] {total} CVE nuevas afectan a {len(targets)} equipo(s) de {who}"
     return subject, html, "Nuevas vulnerabilidades:\n\n" + "\n".join(lines)
 
 
 def send_pending():
     """Envía los hallazgos nuevos pendientes de avisar. Devuelve cuántos hallazgos se avisaron."""
+    from .servers import EFF_SEV_SQL
     db = get_db()
     min_sev = SEV_RANK.get((get_setting("email_min_severity", "HIGH") or "HIGH").upper(), 3)
     rows = db.execute(
@@ -108,31 +130,45 @@ def send_pending():
            LEFT JOIN clients cl ON cl.id=d.client_id LEFT JOIN kev k ON k.cve_id=f.cve_id
            WHERE f.notified=0 AND f.status='abierta'
            ORDER BY client, device, c.cvss DESC""").fetchall()
-    if not rows:
+    srows = db.execute(
+        f"""SELECT sc.id, sc.cve_id, sc.fix, s.id server_id, s.name server, s.os_name,
+                  COALESCE(cl.name, 'Sin cliente') client, cl.emails client_emails,
+                  COALESCE(c.cvss, sc.src_cvss) cvss, {EFF_SEV_SQL} severity,
+                  COALESCE(c.description, sc.src_title) description, (k.cve_id IS NOT NULL) kev
+           FROM server_cves sc JOIN servers s ON s.id=sc.server_id LEFT JOIN cves c ON c.id=sc.cve_id
+           LEFT JOIN clients cl ON cl.id=s.client_id LEFT JOIN kev k ON k.cve_id=sc.cve_id
+           WHERE sc.notified=0 AND sc.status='abierta'
+           ORDER BY client, server, COALESCE(c.cvss, sc.src_cvss) DESC""").fetchall()
+    if not rows and not srows:
         return 0
-    to_send = [r for r in rows if r["kev"] or SEV_RANK.get(r["severity"] or "", 0) >= min_sev]
+
+    def wanted(r):
+        return r["kev"] or SEV_RANK.get(r["severity"] or "", 0) >= min_sev
+
     global_to, _ = parse_emails(get_setting("email_to"))
-    per_person = {}  # email -> filas
-    for r in to_send:
-        client_to, _ = parse_emails(r["client_emails"])
-        for addr in global_to + client_to:
-            per_person.setdefault(addr.lower(), (addr, []))[1].append(r)
-    errors = []
-    sent_ids = set()
+    per_person = {}  # email -> (dirección, filas de dispositivos, filas de servidores)
+    for kind, items in ((1, rows), (2, srows)):
+        for r in items:
+            if not wanted(r):
+                continue
+            client_to, _ = parse_emails(r["client_emails"])
+            for addr in global_to + client_to:
+                entry = per_person.setdefault(addr.lower(), (addr, {}, {}))
+                entry[kind][r["id"]] = r
+    errors, sent = [], 0
     if smtp_configured():
-        for addr, items in per_person.values():
-            # quita duplicados si el mismo hallazgo llegó por dos vías
-            uniq = list({r["id"]: r for r in items}.values())
+        for addr, devs, srvs in per_person.values():
             try:
-                send_email(*_build(uniq), to=[addr])
-                sent_ids |= {r["id"] for r in uniq}
+                send_email(*_build(list(devs.values()), list(srvs.values())), to=[addr])
+                sent = max(sent, len(devs) + len(srvs))
             except Exception as e:  # noqa: BLE001
                 errors.append(f"{addr}: {e}")
     db.executemany("UPDATE findings SET notified=1 WHERE id=?", [(r["id"],) for r in rows])
+    db.executemany("UPDATE server_cves SET notified=1 WHERE id=?", [(r["id"],) for r in srows])
     db.commit()
     if errors:
         raise RuntimeError("; ".join(errors))
-    return len(sent_ids)
+    return sent
 
 
 def send_test(to):
