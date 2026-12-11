@@ -49,6 +49,17 @@
     <div class="field"><label>Remitente</label><input name="smtp_from" value="{{ v.smtp_from }}" placeholder="netvuln@midominio.es"></div>
     <div class="field"><label>Recibir todos los avisos</label><input name="email_to" value="{{ v.email_to }}" placeholder="yo@empresa.es, soporte@empresa.es">
       <div class="hint">Reciben los de todos los clientes. Los destinatarios de cada cliente se ponen en <a href="{{ url_for('main.clients') }}">Clientes</a>.</div></div>
+    <div class="field"><label>Cuándo enviar los avisos</label>
+      <select name="email_mode">
+        <option value="diario" {{ 'selected' if (v.email_mode or 'diario')!='inmediato' }}>Un único resumen al día</option>
+        <option value="inmediato" {{ 'selected' if v.email_mode=='inmediato' }}>Al momento (tras cada novedad)</option>
+      </select>
+      <div class="hint">Con el resumen diario, todo lo nuevo de todos los equipos y servidores llega en un solo email.</div></div>
+    <div class="field"><label>Hora del resumen diario</label>
+      <select name="email_hour">{% for h in range(0, 24) %}<option value="{{ h }}" {{ 'selected' if (v.email_hour or '8')|int == h }}>{{ '%02d' % h }}:00</option>{% endfor %}</select>
+      <div class="hint">Hora de España. Los servidores informan de madrugada, así que a primera hora ya está todo.
+        {% if v.last_digest_info %}<br>Último resumen: {{ v.last_digest_info }}{% endif %}
+        {% if v.pending %}<br>Pendientes de avisar ahora mismo: <b>{{ v.pending }}</b>{% endif %}</div></div>
     <div class="field"><label>Avisar a partir de gravedad</label><select name="email_min_severity">
       {% for s in ['CRITICAL','HIGH','MEDIUM','LOW'] %}<option value="{{ s }}" {{ 'selected' if (v.email_min_severity or 'HIGH')==s }}>{{ s|sev }}</option>{% endfor %}</select>
       <div class="hint">Las explotadas activamente (KEV) se avisan siempre.</div></div>
@@ -56,6 +67,7 @@
   <div class="actions" style="margin-top:16px">
     <button class="btn primary" name="action" value="save">Guardar ajustes</button>
     <button class="btn" name="action" value="test_email">Enviar email de prueba</button>
+    <button class="btn" name="action" value="send_now" data-confirm="Se enviarán ya los avisos pendientes (un email por destinatario). ¿Seguir?">Enviar ahora los avisos pendientes</button>
   </div>
 </form>
 

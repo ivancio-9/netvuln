@@ -324,7 +324,7 @@ def _sync_once(only_product_ids, msgs, errors):
             errors.append(f"MSRC: {e}")
         msgs.append(f"{servers.recompute_all(notify=True)} CVE nuevas en servidores")
     try:
-        sent = notify.send_pending()
+        sent = notify.notify_now_if_immediate()
         if sent:
             msgs.append(f"email enviado ({sent} hallazgos)")
     except Exception as e:  # noqa: BLE001

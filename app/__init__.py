@@ -45,4 +45,6 @@ def create_app(start_scheduler=None):
     if start_scheduler:
         from .nvd import scheduler_loop
         threading.Thread(target=scheduler_loop, daemon=True, name="scheduler").start()
+        from .notify import digest_loop
+        threading.Thread(target=digest_loop, daemon=True, name="digest").start()
     return app

@@ -136,6 +136,7 @@ def run():
     with app.app_context():
         dbmod.set_setting("smtp_host", "smtp.test")
         dbmod.set_setting("email_to", "yo@test.es")
+        dbmod.set_setting("email_mode", "inmediato")
     ruiz = db.execute("SELECT id FROM clients WHERE name='Transportes Ruiz'").fetchone()[0]
     sol = db.execute("SELECT id FROM clients WHERE name='Clínica Dental Sol'").fetchone()[0]
     r = cl.post("/clientes", data={"csrf": csrf, "id": ruiz, "name": "Transportes Ruiz",
@@ -162,7 +163,7 @@ def run():
     assert "CVE-2026-99999" in by_to["it@ruiz.es"][2] and "CVE-2026-88888" not in by_to["it@ruiz.es"][2]
     assert "CVE-2026-88888" in by_to["admin@clinicasol.es"][2] and "CVE-2026-99999" not in by_to["admin@clinicasol.es"][2]
     assert "CVE-2026-99999" in by_to["yo@test.es"][2] and "CVE-2026-88888" in by_to["yo@test.es"][2]
-    assert "de Transportes Ruiz" in by_to["it@ruiz.es"][1] and "2 clientes" in by_to["yo@test.es"][1]
+    assert "de Transportes Ruiz" in by_to["it@ruiz.es"][1] and "2 clientes" in by_to["yo@test.es"][1], by_to
     sent.clear()
     print(nvd.run_sync(reason="test"))
     assert not sent, "no se repiten avisos ya enviados"

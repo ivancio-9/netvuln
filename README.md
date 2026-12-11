@@ -22,6 +22,9 @@ Te dice qué equipo está afectado, con un botón para entrar a gestionarlo y ot
 - **Avisos por email** cuando una sincronización encuentra CVEs nuevas que afectan a tus equipos (a partir de la gravedad que elijas; las KEV siempre).
   En *Clientes* eliges quién recibe los avisos de cada cliente (sólo los suyos); en *Ajustes*, «Recibir todos los avisos» recibe los de todos.
   Cada persona recibe un único email con todo lo que le toca.
+  Por defecto se envía **un único resumen al día** (a las 8:00, configurable en Ajustes) con todas las novedades de
+  todos los equipos y servidores: un resumen por equipo («qué hacer») y el detalle de las CVE, las más graves primero.
+  También se puede elegir el envío inmediato.
 - **Informe Excel** desde *Dispositivos* (respeta los filtros, p. ej. un cliente) o desde *Clientes*: resumen,
   dispositivos con su versión y estado, CVE pendientes y riesgos aceptados. También exportación CSV.
 - **Usuarios con roles**: *Administrador* (todo), *Técnico* (gestiona los equipos de los clientes asignados)

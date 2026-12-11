@@ -1165,7 +1165,7 @@ def agent_file(name):
 
 def _notify_background():
     try:
-        notify.send_pending()
+        notify.notify_now_if_immediate()
     except Exception:  # noqa: BLE001
         pass
 
@@ -1338,7 +1338,8 @@ def api_status():
 
 # ---------------------------------------------------------------- ajustes
 SETTING_KEYS = ["proxy_mode", "session_idle_hours", "cve_mode", "nvd_api_key", "sync_interval_hours", "smtp_host", "smtp_port", "smtp_security", "smtp_user",
-                "smtp_password", "smtp_from", "email_to", "email_min_severity", "base_url"]
+                "smtp_password", "smtp_from", "email_to", "email_min_severity", "base_url",
+                "email_mode", "email_hour"]
 
 
 @bp.route("/ajustes", methods=["GET", "POST"])
@@ -1371,6 +1372,12 @@ def settings():
                 flash(f"Email de prueba enviado a {', '.join(to)}.", "ok")
             except Exception as e:  # noqa: BLE001
                 flash(f"No se pudo enviar: {e}", "error")
+        elif action == "send_now":
+            try:
+                n = notify.send_pending()
+                flash(f"Avisos enviados ({n} CVE nuevas)." if n else "No había avisos pendientes.", "ok")
+            except Exception as e:  # noqa: BLE001
+                flash(f"No se pudo enviar: {e}", "error")
         elif action == "sync":
             if nvd.is_running():
                 flash("Ya hay una sincronización en curso.", "warn")
@@ -1388,6 +1395,9 @@ def settings():
                 flash("Descarga completa iniciada.", "ok")
         return redirect(url_for("main.settings"))
     values = {k: get_setting(k, "") for k in SETTING_KEYS}
+    values["last_digest_info"] = get_setting("last_digest_info", "")
+    values["pending"] = db.execute("SELECT COUNT(*) FROM findings WHERE notified=0 AND status='abierta'").fetchone()[0] \
+        + db.execute("SELECT COUNT(*) FROM server_cves WHERE notified=0 AND status='abierta'").fetchone()[0]
     products = db.execute(
         """SELECT p.*, (SELECT COUNT(*) FROM cve_cpes x WHERE x.vendor=p.vendor AND x.product=p.product) n_cves,
                   (SELECT COUNT(*) FROM devices d WHERE lower(d.cpe_vendor)=p.vendor AND lower(d.cpe_product)=p.product) n_devices

@@ -68,57 +68,123 @@ def send_email(subject, html, text, to=None):
             s.send_message(msg)
 
 
+SEV_ES = {"CRITICAL": "Crítica", "HIGH": "Alta", "MEDIUM": "Media", "LOW": "Baja"}
+SEV_COLOR = {"CRITICAL": "#b3123b", "HIGH": "#d9480f", "MEDIUM": "#c88a04", "LOW": "#2f7d4f"}
+MAX_DETAIL = 150  # filas de detalle por email; el resto se consulta en NetVuln
+CELL = "padding:6px 8px;border-bottom:1px solid #e2e6ec;vertical-align:top;text-align:left"
+
+
 def _table(head, trs):
-    return ("<table border=1 cellpadding=6 cellspacing=0 style='border-collapse:collapse;font-family:sans-serif;"
-            "font-size:13px;margin-bottom:18px'><tr>" + "".join(f"<th>{h}</th>" for h in head) + "</tr>"
+    return ("<table cellspacing=0 style='border-collapse:collapse;font-family:Segoe UI,Arial,sans-serif;"
+            "font-size:13px;margin-bottom:18px;min-width:600px'><tr>"
+            + "".join(f"<th style='{CELL};background:#1f2a3a;color:#fff'>{h}</th>" for h in head) + "</tr>"
             + "".join(trs) + "</table>")
 
 
-def _cve_cells(r):
-    return (f"<td><a href='https://nvd.nist.gov/vuln/detail/{r['cve_id']}'>{r['cve_id']}</a>"
-            f"{' <b style=color:#b00>KEV</b>' if r['kev'] else ''}</td>"
-            f"<td>{escape(r['severity'] or '-')} {r['cvss'] or ''}</td>"
-            f"<td><small>{escape((r['description'] or '')[:220])}</small></td>")
+def _badge(text, color):
+    return (f"<span style='background:{color};color:#fff;border-radius:9px;padding:1px 7px;"
+            f"font-size:11px;font-weight:bold;white-space:nowrap'>{escape(str(text))}</span>")
+
+
+def _sev_badges(items):
+    out = []
+    for sev in ("CRITICAL", "HIGH", "MEDIUM", "LOW"):
+        n = sum(1 for r in items if r["severity"] == sev)
+        if n:
+            out.append(_badge(f"{n} {SEV_ES[sev].lower()}{'s' if n > 1 else ''}", SEV_COLOR[sev]))
+    n = sum(1 for r in items if r["severity"] not in SEV_COLOR)
+    if n:
+        out.append(_badge(f"{n} sin puntuar", "#8b95a5"))
+    k = sum(1 for r in items if r["kev"])
+    if k:
+        out.append(_badge(f"{k} explotada{'s' if k > 1 else ''}", "#7b1fa2"))
+    return " ".join(out)
+
+
+def _prio(r):
+    return (0 if r["kev"] else 1, -(r["cvss"] or 0), r["cve_id"])
 
 
 def _build(rows, srows=()):
+    """Un email con todo: resumen por equipo y detalle de las CVE (las más graves primero)."""
+    from datetime import datetime
     base = (get_setting("base_url") or "").rstrip("/")
-    lines, trs, strs = [], [], []
+    rows, srows = list(rows), list(srows)
+    groups = {}  # (tipo, id) -> datos del equipo + sus filas
     for r in rows:
-        link = f"{base}/dispositivos/{r['device_id']}" if base else ""
-        lines.append(f"- [{r['client']}] {r['device']} ({r['vendor']} {r['model']} {r['version']}): "
-                     f"{r['cve_id']} {r['severity'] or ''} {r['cvss'] or ''}{' KEV' if r['kev'] else ''} {link}")
-        dev = escape(r["device"])
-        if link:
-            dev = f'<a href="{escape(link)}">{dev}</a>'
-        trs.append(f"<tr><td>{escape(r['client'])}</td><td>{dev}<br><small>{escape(r['vendor'] or '')} "
-                   f"{escape(r['model'] or '')} · v{escape(r['version'] or '')}</small></td>" + _cve_cells(r) + "</tr>")
+        g = groups.setdefault(("d", r["device_id"]), {
+            "client": r["client"], "name": r["device"], "kind": "Dispositivo",
+            "detail": f"{r['vendor'] or ''} {r['model'] or ''} · versión {r['version'] or '?'}".strip(),
+            "link": f"{base}/dispositivos/{r['device_id']}" if base else "", "items": [], "fixes": []})
+        g["items"].append(r)
     for r in srows:
-        link = f"{base}/servidores/{r['server_id']}" if base else ""
-        lines.append(f"- [{r['client']}] servidor {r['server']} ({r['os_name']}): {r['cve_id']} "
-                     f"{r['severity'] or ''}{' KEV' if r['kev'] else ''} → instalar {r['fix'] or ''} {link}")
-        srv = escape(r["server"])
-        if link:
-            srv = f'<a href="{escape(link)}">{srv}</a>'
-        strs.append(f"<tr><td>{escape(r['client'])}</td><td>{srv}<br><small>{escape(r['os_name'] or '')}</small></td>"
-                    + _cve_cells(r) + f"<td><small>{escape(r['fix'] or '')}</small></td></tr>")
-    html = "<h2>NetVuln: nuevas vulnerabilidades</h2>"
-    if trs:
-        html += "<h3>Dispositivos de red</h3>" + _table(
-            ["Cliente", "Dispositivo", "CVE", "Gravedad", "Descripción"], trs)
-    if strs:
-        html += "<h3>Servidores (actualizaciones pendientes)</h3>" + _table(
-            ["Cliente", "Servidor", "CVE", "Gravedad", "Descripción", "Se corrige con"], strs)
-    targets = {("d", r["device_id"]) for r in rows} | {("s", r["server_id"]) for r in srows}
-    clients = sorted({r["client"] for r in list(rows) + list(srows)})
-    who = clients[0] if len(clients) == 1 else f"{len(clients)} clientes"
+        g = groups.setdefault(("s", r["server_id"]), {
+            "client": r["client"], "name": r["server"], "kind": "Servidor", "detail": r["os_name"] or "",
+            "link": f"{base}/servidores/{r['server_id']}" if base else "", "items": [], "fixes": []})
+        g["items"].append(r)
+        if r["fix"] and r["fix"] not in g["fixes"]:
+            g["fixes"].append(r["fix"])
+    ordered = sorted(groups.values(), key=lambda g: (min(_prio(r) for r in g["items"]), g["client"], g["name"]))
     total = len(rows) + len(srows)
-    subject = f"[NetVuln] {total} CVE nuevas afectan a {len(targets)} equipo(s) de {who}"
-    return subject, html, "Nuevas vulnerabilidades:\n\n" + "\n".join(lines)
+    n_kev = sum(1 for r in rows + srows if r["kev"])
+    n_crit = sum(1 for r in rows + srows if r["severity"] == "CRITICAL")
+    clients = sorted({g["client"] for g in ordered})
+    who = clients[0] if len(clients) == 1 else f"{len(clients)} clientes"
+    today = datetime.now().strftime("%d/%m/%Y")
+    extra = ", ".join(x for x in (f"{n_crit} crítica{'s' if n_crit != 1 else ''}" if n_crit else "",
+                                  f"{n_kev} explotada{'s' if n_kev != 1 else ''}" if n_kev else "") if x)
+    subject = (f"[NetVuln] {today}: {total} CVE nuevas en {len(ordered)} equipo{'s' if len(ordered) != 1 else ''}"
+               f" de {who}" + (f" ({extra})" if extra else ""))
+
+    # Resumen por equipo
+    trs, lines = [], [f"Resumen del {today}: {total} CVE nuevas en {len(ordered)} equipos.", ""]
+    for g in ordered:
+        name = escape(g["name"])
+        if g["link"]:
+            name = f"<a href='{escape(g['link'])}'>{name}</a>"
+        if g["kind"] == "Servidor":
+            todo = "Instalar: " + "; ".join(escape(f) for f in g["fixes"][:3]) + (" …" if len(g["fixes"]) > 3 else "")
+        else:
+            todo = "Actualizar el firmware"
+        trs.append(f"<tr><td style='{CELL}'>{escape(g['client'])}</td>"
+                   f"<td style='{CELL}'><b>{name}</b><br><small style='color:#677285'>{g['kind']} · {escape(g['detail'])}</small></td>"
+                   f"<td style='{CELL}'>{_sev_badges(g['items'])}</td><td style='{CELL}'><small>{todo}</small></td></tr>")
+        lines.append(f"- [{g['client']}] {g['name']} ({g['kind'].lower()}, {g['detail']}): {len(g['items'])} CVE nuevas"
+                     + (f" -> {g['link']}" if g["link"] else ""))
+    html = (f"<div style='font-family:Segoe UI,Arial,sans-serif'><h2 style='margin:0 0 4px'>NetVuln · resumen del {today}</h2>"
+            f"<p style='color:#677285;margin:0 0 16px'>{total} CVE nuevas afectan a {len(ordered)} equipo(s)"
+            f"{' de ' + escape(who) if who else ''}.</p><h3>Por equipo</h3>"
+            + _table(["Cliente", "Equipo", "CVE nuevas", "Qué hacer"], trs))
+
+    # Detalle (limitado)
+    detail = sorted([(r, g) for g in ordered for r in g["items"]], key=lambda x: _prio(x[0]))
+    dtrs = []
+    for r, g in detail[:MAX_DETAIL]:
+        sev = r["severity"] if r["severity"] in SEV_COLOR else None
+        sev_text = SEV_ES.get(sev, "Sin puntuar") + (f" {r['cvss']}" if r["cvss"] else "")
+        dtrs.append(
+            f"<tr><td style='{CELL}'>{escape(g['name'])}<br><small style='color:#677285'>{escape(g['client'])}</small></td>"
+            f"<td style='{CELL};white-space:nowrap'><a href='https://nvd.nist.gov/vuln/detail/{r['cve_id']}'>{r['cve_id']}</a>"
+            f"{'<br>' + _badge('Explotada (KEV)', '#7b1fa2') if r['kev'] else ''}</td>"
+            f"<td style='{CELL}'>{_badge(sev_text, SEV_COLOR.get(sev, '#8b95a5'))}</td>"
+            f"<td style='{CELL}'><small>{escape((r['description'] or '')[:200])}</small></td></tr>")
+    html += "<h3>Detalle</h3>" + _table(["Equipo", "CVE", "Gravedad", "Descripción"], dtrs)
+    if len(detail) > MAX_DETAIL:
+        more = len(detail) - MAX_DETAIL
+        html += (f"<p style='color:#677285'>… y {more} CVE más de menor gravedad. "
+                 + (f"<a href='{escape(base)}/cves'>Consúltalas en NetVuln</a>." if base else "Consúltalas en NetVuln.") + "</p>")
+    html += "</div>"
+    lines += ["", "Detalle:"] + [f"- {g['name']}: {r['cve_id']} {SEV_ES.get(r['severity'], 'Sin puntuar')}"
+                                 f"{' ' + str(r['cvss']) if r['cvss'] else ''}{' [EXPLOTADA]' if r['kev'] else ''}"
+                                 for r, g in detail[:MAX_DETAIL]]
+    return subject, html, "\n".join(lines)
 
 
 def send_pending():
-    """Envía los hallazgos nuevos pendientes de avisar. Devuelve cuántos hallazgos se avisaron."""
+    """Envía los hallazgos nuevos pendientes de avisar: un único email por destinatario con todo.
+
+    Devuelve cuántos hallazgos se avisaron. Si falla algún envío, todo queda pendiente para reintentarlo.
+    """
     from .servers import EFF_SEV_SQL
     db = get_db()
     min_sev = SEV_RANK.get((get_setting("email_min_severity", "HIGH") or "HIGH").upper(), 3)
@@ -163,12 +229,72 @@ def send_pending():
                 sent = max(sent, len(devs) + len(srvs))
             except Exception as e:  # noqa: BLE001
                 errors.append(f"{addr}: {e}")
+    if errors and not sent:
+        raise RuntimeError("; ".join(errors))  # no se marca nada: se reintentará
     db.executemany("UPDATE findings SET notified=1 WHERE id=?", [(r["id"],) for r in rows])
     db.executemany("UPDATE server_cves SET notified=1 WHERE id=?", [(r["id"],) for r in srows])
     db.commit()
     if errors:
         raise RuntimeError("; ".join(errors))
     return sent
+
+
+# ---------------------------------------------------------------- resumen diario
+def digest_mode():
+    """'diario' (por defecto): un único email al día a la hora elegida. 'inmediato': tras cada novedad."""
+    return (get_setting("email_mode", "diario") or "diario") != "inmediato"
+
+
+def _local_now():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    try:
+        return datetime.now(ZoneInfo(get_setting("timezone") or "Europe/Madrid"))
+    except Exception:  # noqa: BLE001
+        return datetime.now()
+
+
+def notify_now_if_immediate():
+    """Lo llaman la sincronización y los informes de los agentes: sólo envía si el modo es inmediato."""
+    if not digest_mode():
+        return send_pending()
+    return 0
+
+
+def digest_due(now=None):
+    now = now or _local_now()
+    hour = int(get_setting("email_hour", "8") or 8)
+    return digest_mode() and now.hour >= hour and get_setting("last_digest_date") != now.date().isoformat()
+
+
+def run_digest(now=None):
+    """Envía el resumen del día (si hay algo) y lo apunta para no repetirlo."""
+    from .db import set_setting
+    now = now or _local_now()
+    sent = send_pending()
+    set_setting("last_digest_date", now.date().isoformat())
+    set_setting("last_digest_info", f"{now.strftime('%d/%m/%Y %H:%M')} · "
+                + (f"enviado ({sent} CVE nuevas)" if sent else "nada nuevo que avisar"))
+    return sent
+
+
+def digest_loop():
+    """Hilo en segundo plano: comprueba cada minuto si toca enviar el resumen diario."""
+    import logging
+    import time
+    log = logging.getLogger("netvuln.notify")
+    time.sleep(30)
+    failures = 0
+    while True:
+        try:
+            if digest_due():
+                run_digest()
+                failures = 0
+        except Exception as e:  # noqa: BLE001
+            failures += 1
+            log.warning("No se pudo enviar el resumen diario: %s", e)
+            time.sleep(min(1800, 120 * failures))  # reintento progresivo si el correo falla
+        time.sleep(60)
 
 
 def send_test(to):

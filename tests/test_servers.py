@@ -101,7 +101,9 @@ def tok(c, url="/login"):
 
 
 def report(token, data):
-    db.execute("UPDATE servers SET last_report=NULL")  # saltar el límite de 1 informe/minuto en las pruebas
+    from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+    hace_2_min = (_dt.now(_tz.utc) - _td(minutes=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    db.execute("UPDATE servers SET last_report=? WHERE last_report IS NOT NULL", (hace_2_min,))  # límite 1/minuto
     db.commit()
     return app.test_client().post("/api/agente/informe", json=data, headers={"Authorization": f"Bearer {token}"})
 
@@ -226,7 +228,7 @@ def run():
     # ---- fin de soporte
     st = {n: servers.eol_status(db.execute("SELECT * FROM servers WHERE name=?", (n,)).fetchone())["state"]
           for n in ("SRV-UBUNTU", "SRV-DEBIAN", "SRV-CENTOS7", "SRV-STREAM9", "SRV-WIN2025")}
-    assert st == {"SRV-UBUNTU": "ok", "SRV-DEBIAN": "eol", "SRV-CENTOS7": "eol", "SRV-STREAM9": "ok",
+    assert st == {"SRV-UBUNTU": "ok", "SRV-DEBIAN": "eol", "SRV-CENTOS7": "eol", "SRV-STREAM9": "soon",
                   "SRV-WIN2025": "ok"}, st
     print("fin de soporte OK", st)
 
@@ -255,6 +257,7 @@ def run():
     with app.app_context():
         dbmod.set_setting("smtp_host", "smtp.test")
         dbmod.set_setting("email_to", "yo@test.es")
+        dbmod.set_setting("email_mode", "inmediato")
     deb["updates"][0]["cves"] = ["CVE-2024-5535", "CVE-2025-99001"]  # 27997 ya no, 99001 nueva
     db.execute("INSERT OR REPLACE INTO cves(id, cvss, severity, description) VALUES('CVE-2025-99001', 9.1, 'CRITICAL', 'OpenSSL de prueba')")
     db.commit()
@@ -265,8 +268,53 @@ def run():
     to = {t[0]: t for t in sent}
     assert set(to) == {"yo@test.es", "it@ruiz.es"}, list(to)
     assert "SRV-DEBIAN" in to["it@ruiz.es"][2] and "CVE-2025-99001" in to["it@ruiz.es"][2] and "openssl" in to["it@ruiz.es"][2]
-    assert "Servidores (actualizaciones pendientes)" in to["it@ruiz.es"][2]
+    assert "Por equipo" in to["it@ruiz.es"][2] and "Instalar: openssl" in to["it@ruiz.es"][2]
     print("email de CVE nueva en servidor al cliente OK")
+
+    # ---- resumen diario: varios servidores con novedades el mismo día -> un único email por persona
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    sent.clear()
+    with app.app_context():
+        dbmod.set_setting("email_mode", "diario")
+        dbmod.set_setting("email_hour", "8")
+        dbmod.set_setting("last_digest_date", "")
+    db.execute("INSERT OR REPLACE INTO cves(id, cvss, severity, description) VALUES('CVE-2025-99002', 8.1, 'HIGH', 'Kernel de prueba')")
+    db.execute("INSERT OR REPLACE INTO cves(id, cvss, severity, description) VALUES('CVE-2025-99003', 9.8, 'CRITICAL', 'glibc de prueba')")
+    db.commit()
+    deb["updates"][0]["cves"] = ["CVE-2024-5535", "CVE-2025-99001", "CVE-2025-99003"]
+    assert report(tok_d, deb).get_json()["cves_nuevas"] == 1
+    assert report(tok_c9, {"os": {"family": "linux", "id": "centos", "version_id": "9", "name": "CentOS Stream 9",
+                                  "kernel": "5.14.0-570.el9.x86_64"}, "package_manager": "dnf", "cve_source": "changelog",
+                           "updates": [{"name": "kernel", "current": "5.14.0-570.el9", "new": "5.14.0-590.el9",
+                                        "security": True, "cves": ["CVE-2025-21756", "CVE-2025-99002"]}]}).get_json()["cves_nuevas"] == 1
+    with app.app_context():
+        nvd.run_sync(reason="test resumen")
+    time.sleep(0.5)
+    assert sent == [], "en modo diario no se envía nada hasta la hora del resumen"
+    tz = ZoneInfo("Europe/Madrid")
+    assert not notify.digest_due(datetime(2026, 12, 11, 7, 30, tzinfo=tz))
+    assert notify.digest_due(datetime(2026, 12, 11, 8, 1, tzinfo=tz))
+    with app.app_context():
+        notify.run_digest(datetime(2026, 12, 11, 8, 1, tzinfo=tz))
+    by = {}
+    for to_, subj, html in sent:
+        by.setdefault(to_, []).append((subj, html))
+    assert all(len(v) == 1 for v in by.values()), {k: len(v) for k, v in by.items()}
+    assert set(by) == {"yo@test.es", "it@ruiz.es"}, list(by)
+    subj, html = by["it@ruiz.es"][0]
+    assert "SRV-DEBIAN" in html and "SRV-STREAM9" in html and "CVE-2025-99003" in html and "CVE-2025-99002" in html
+    assert "2 CVE nuevas en 2 equipos de Transportes Ruiz (1 crítica)" in subj, subj
+    assert "Por equipo" in html and "Instalar:" in html
+    assert not notify.digest_due(datetime(2026, 12, 11, 18, 0, tzinfo=tz)), "sólo un resumen al día"
+    sent.clear()
+    assert notify.digest_due(datetime(2026, 12, 12, 8, 0, tzinfo=tz))
+    with app.app_context():
+        notify.run_digest(datetime(2026, 12, 12, 8, 0, tzinfo=tz))
+    assert sent == [], "sin novedades no se envía nada"
+    assert "nada nuevo" in db.execute("SELECT value FROM settings WHERE key='last_digest_info'").fetchone()[0]
+    open("/tmp/resumen.html", "w").write(html)
+    print("resumen diario: un único email por persona OK")
 
     # ---- Excel con hojas de servidores
     from openpyxl import load_workbook
@@ -277,7 +325,7 @@ def run():
     deb_row = next(r for r in wb["Servidores"].iter_rows(min_row=2, values_only=True) if r[1] == "SRV-DEBIAN")
     assert "Sin soporte" in deb_row[5] and deb_row[6] == "Actualizar urgente" and deb_row[13] == "Sí", deb_row
     cves_x = {r[3] for r in wb["Servidores - CVE"].iter_rows(min_row=2, values_only=True)}
-    assert cves_x == {"CVE-2024-5535", "CVE-2025-99001", "CVE-2025-21756"}, cves_x
+    assert cves_x == {"CVE-2024-5535", "CVE-2025-99001", "CVE-2025-99003", "CVE-2025-21756", "CVE-2025-99002"}, cves_x
     open("/tmp/informe_servidores.xlsx", "wb").write(cl.get(f"/exportar/dispositivos.xlsx?cliente={ruiz}").data)
     print("Excel de servidores OK")
 
