@@ -17,7 +17,8 @@
 {% elif not d.version %}<span class="badge b-warn">Sin versión</span>
 {% elif not d.product_sync %}<span class="badge b-grey" title="Pendiente de descargar CVEs">Pendiente</span>
 {% elif d.open_count %}{{ counts(d) }}
-{% else %}<span class="badge b-ok">Sin CVE conocidas</span>{% endif %}
+{% elif not d.pending %}<span class="badge b-ok">Sin CVE conocidas</span>{% endif %}
+{% if d.pending and d.cpe_vendor and d.version %}<span class="badge b-grey" title="CVE recientes que mencionan el producto pero el NVD aún no ha analizado">{{ d.pending }} sin analizar</span>{% endif %}
 {%- endmacro %}
 
 {% macro enter(d) -%}

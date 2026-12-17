@@ -6,6 +6,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
+from .matcher import CONFIDENCE_LABELS
 from .presets import TYPE_LABELS
 
 SEV_ES = {"CRITICAL": "Crítica", "HIGH": "Alta", "MEDIUM": "Media", "LOW": "Baja", "NONE": "Ninguna"}
@@ -19,6 +20,7 @@ STATE_STYLE = {
     "Actualizar urgente": ("FDE2E7", "8D0F2F"),
     "Actualizar": ("FFE8D6", "8A3A00"),
     "Pendiente de revisar": ("FFF3D6", "7A4700"),
+    "Sin analizar (NVD pendiente)": ("FFF3D6", "7A4700"),
     "Al día": ("E3F5EA", "145C38"),
     "Riesgo aceptado": ("ECEFF3", "3A4352"),
     "Sin datos para comprobar": ("F1F3F6", "677285"),
@@ -34,6 +36,8 @@ def device_state(d):
         if d["high"] or d["med"]:
             return "Actualizar"
         return "Pendiente de revisar"
+    if d["pending"]:
+        return "Sin analizar (NVD pendiente)"
     if d["accepted"]:
         return "Riesgo aceptado"
     return "Al día"
@@ -131,7 +135,8 @@ def build(title, devices, findings, accepted, generated_by, servers=(), server_c
     ws = wb.create_sheet("Dispositivos")
     headers = ["Cliente", "Dispositivo", "Tipo", "Fabricante", "Modelo", "Versión instalada", "Versión desde",
                "IP", "Ubicación", "Nº serie", "Estado", "CVE pendientes", "Críticas", "Altas", "Medias",
-               "Bajas", "Explotadas (KEV)", "CVSS máx.", "Riesgos aceptados", "CVE pendientes (lista)", "Notas"]
+               "Bajas", "Explotadas (KEV)", "CVSS máx.", "Riesgos aceptados", "CVE pendientes (lista)", "Notas",
+               "CVE sin analizar por el NVD"]
     by_dev = {}
     for f in findings:
         by_dev.setdefault(f["device_id"], []).append(f["cve_id"])
@@ -143,8 +148,8 @@ def build(title, devices, findings, accepted, generated_by, servers=(), server_c
                      d["version"], (d["version_updated_at"] or "")[:10], d["ip"], d["location"], d["serial"],
                      device_state(d), d["open_count"] or 0, d["crit"] or 0, d["high"] or 0, d["med"] or 0,
                      d["low"] or 0, d["kev"] or 0, d["max_cvss"], d["accepted"] or 0,
-                     ", ".join(by_dev.get(d["id"], [])), d["notes"]])
-    _sheet(ws, headers, rows, [20, 22, 14, 14, 20, 16, 12, 15, 16, 16, 22, 10, 9, 9, 9, 9, 10, 9, 10, 40, 30])
+                     ", ".join(by_dev.get(d["id"], [])), d["notes"], d["pending"] or 0])
+    _sheet(ws, headers, rows, [20, 22, 14, 14, 20, 16, 12, 15, 16, 16, 22, 10, 9, 9, 9, 9, 10, 9, 10, 40, 30, 12])
     for r in range(2, len(rows) + 2):
         st = STATE_STYLE.get(ws.cell(row=r, column=11).value)
         if st:
@@ -161,14 +166,14 @@ def build(title, devices, findings, accepted, generated_by, servers=(), server_c
             row = [f["client"] or "", f["device"], f["vendor"], f["model"], f["version"], f["cve_id"],
                    SEV_ES.get(f["severity"] or "", "Sin puntuar"), f["cvss"], "Sí" if f["kev"] else "",
                    (f["published"] or "")[:10], (f["first_seen"] or "")[:10],
-                   "Revisar (depende del modelo)" if f["confidence"] == "revisar" else "Confirmada",
+                   CONFIDENCE_LABELS.get(f["confidence"], f["confidence"] or ""),
                    f["description"]]
             out.append(row + extra(f))
         return out
 
     fh = ["Cliente", "Dispositivo", "Fabricante", "Modelo", "Versión", "CVE", "Gravedad", "CVSS",
           "Explotada (KEV)", "Publicada", "Detectada", "Coincidencia", "Descripción"]
-    fw = [20, 22, 14, 18, 14, 17, 11, 7, 10, 11, 11, 16, 70]
+    fw = [20, 22, 14, 18, 14, 17, 11, 7, 10, 11, 11, 30, 70]
     for name, items, extra_h, extra, extra_w in (
             ("CVE pendientes", findings, ["Más información"], lambda f: [f"https://nvd.nist.gov/vuln/detail/{f['cve_id']}"], [20]),
             ("Riesgos aceptados", accepted, ["Motivo"], lambda f: [f["note"] or ""], [40])):

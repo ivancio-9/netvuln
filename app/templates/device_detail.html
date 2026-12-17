@@ -16,6 +16,7 @@
     </form>
     <a class="btn" href="{{ url_for('main.device_edit', device_id=d.id) }}">Editar</a>
     {% endif %}
+    <a class="btn" href="{{ url_for('main.diagnostic', dispositivo=d.id) }}" title="Comprueba por qué una CVE concreta afecta o no a este equipo">Diagnosticar una CVE</a>
   </div>
 </div>
 
@@ -50,10 +51,15 @@
 
   <div>
     <div class="tabs">
-      {% for key, label in [('abierta','Abiertas'),('aceptada','Riesgo aceptado'),('resuelta','Resueltas'),('todas','Todas')] %}
+      {% for key, label in [('abierta','Abiertas'),('pendiente','Sin analizar'),('aceptada','Riesgo aceptado'),('resuelta','Resueltas'),('todas','Todas')] %}
       <a href="?estado={{ key }}" class="{{ 'on' if status==key }}">{{ label }}{% if key!='todas' %} ({{ tab_counts.get(key, 0) }}){% endif %}</a>
       {% endfor %}
     </div>
+    {% if status == 'pendiente' %}
+    <div class="banner info small">CVE recientes cuya descripción menciona este producto, pero que el NVD aún no ha analizado y
+      para las que el fabricante no ha publicado versiones afectadas. <b>No significa que el equipo esté a salvo</b>: revisa el aviso
+      del fabricante. Cuando haya datos, pasarán solas a «Abiertas» o desaparecerán.</div>
+    {% endif %}
     {% if findings %}
     <div class="tbl"><table>
       <tr><th>CVE</th><th>Gravedad</th><th>Descripción</th><th></th></tr>
@@ -63,11 +69,15 @@
           <a class="mono" href="{{ url_for('main.cve_detail', cve_id=f.cve_id) }}"><b>{{ f.cve_id }}</b></a><br>
           {% if f.is_kev %}<span class="badge b-kev" title="En el catálogo KEV de CISA desde {{ f.kev_added }}">Explotada (KEV)</span><br>{% endif %}
           {% if f.confidence=='revisar' %}<span class="badge b-warn" title="La CVE depende del modelo de hardware; revisa si aplica">Revisar</span><br>{% endif %}
+          {% if f.confidence=='fabricante' %}<span class="badge b-outline" title="El NVD aún no la ha analizado; la versión afectada la indica el fabricante">Según el fabricante</span><br>{% endif %}
+          {% if f.confidence=='fabricante_probable' %}<span class="badge b-warn" title="La versión registrada no aparece en la lista del fabricante, pero es de una rama afectada. Comprueba la versión.">Probable · revisa la versión</span><br>{% endif %}
+          {% if f.status=='pendiente' %}<span class="badge b-grey">Sin analizar</span><br>{% endif %}
           <span class="small">Publicada {{ f.published|date }}</span>
         </td>
         <td>{{ sev(f.severity, f.cvss) }}</td>
         <td><div class="desc clip">{{ f.description }}</div>
           {% if f.note %}<div class="small">📝 {{ f.note }}</div>{% endif %}
+          <div class="small"><a href="{{ url_for('main.diagnostic', cve=f.cve_id, dispositivo=d.id) }}">¿Por qué?</a></div>
           {% if f.status=='resuelta' %}<div class="small">Resuelta el {{ f.resolved_at|date }}</div>{% endif %}
         </td>
         <td style="white-space:nowrap">

@@ -110,7 +110,10 @@ def fake_nvd_get(url, params):
         if FAIL_AFTER[0] < 0:
             FAIL_AFTER[0] = None
             raise RuntimeError("corte de red simulado")
-    if "virtualMatchString" in params:
+    if "cveId" in params:
+        items = [c for lst in BY_PRODUCT.values() for c in lst] + FILLER + INCREMENTAL
+        items = [c for c in items if c["cve"]["id"] == params["cveId"]][-1:]
+    elif "virtualMatchString" in params:
         key = ":".join(params["virtualMatchString"].split(":")[3:5])
         items = BY_PRODUCT.get(key, []) + [c for c in INCREMENTAL
                                            if key in str(c["cve"]["configurations"])]

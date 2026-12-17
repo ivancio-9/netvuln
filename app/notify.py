@@ -167,7 +167,8 @@ def _build(rows, srows=()):
             f"<td style='{CELL};white-space:nowrap'><a href='https://nvd.nist.gov/vuln/detail/{r['cve_id']}'>{r['cve_id']}</a>"
             f"{'<br>' + _badge('Explotada (KEV)', '#7b1fa2') if r['kev'] else ''}</td>"
             f"<td style='{CELL}'>{_badge(sev_text, SEV_COLOR.get(sev, '#8b95a5'))}</td>"
-            f"<td style='{CELL}'><small>{escape((r['description'] or '')[:200])}</small></td></tr>")
+            f"<td style='{CELL}'><small>{'<b>[Según el fabricante; el NVD aún no la ha analizado]</b> ' if r['confidence'] in ('fabricante', 'fabricante_probable') else ''}"
+            f"{escape((r['description'] or '')[:200])}</small></td></tr>")
     html += "<h3>Detalle</h3>" + _table(["Equipo", "CVE", "Gravedad", "Descripción"], dtrs)
     if len(detail) > MAX_DETAIL:
         more = len(detail) - MAX_DETAIL
@@ -197,7 +198,7 @@ def send_pending():
            WHERE f.notified=0 AND f.status='abierta'
            ORDER BY client, device, c.cvss DESC""").fetchall()
     srows = db.execute(
-        f"""SELECT sc.id, sc.cve_id, sc.fix, s.id server_id, s.name server, s.os_name,
+        f"""SELECT sc.id, sc.cve_id, sc.fix, s.id server_id, s.name server, s.os_name, NULL confidence,
                   COALESCE(cl.name, 'Sin cliente') client, cl.emails client_emails,
                   COALESCE(c.cvss, sc.src_cvss) cvss, {EFF_SEV_SQL} severity,
                   COALESCE(c.description, sc.src_title) description, (k.cve_id IS NOT NULL) kev

@@ -193,6 +193,17 @@ CREATE TABLE IF NOT EXISTS os_eol (
     extended TEXT,
     PRIMARY KEY (product, cycle)
 );
+CREATE TABLE IF NOT EXISTS cve_candidates (
+    vendor TEXT NOT NULL,
+    product TEXT NOT NULL,
+    cve_id TEXT NOT NULL,
+    PRIMARY KEY (vendor, product, cve_id)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS cna_records (
+    cve_id TEXT PRIMARY KEY,
+    fetched_at TEXT NOT NULL,
+    affected TEXT
+);
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT

@@ -262,8 +262,11 @@ def ensure_products():
     """
     db = get_db()
     ready = get_setting("cve_db_updated") if (full_mode() and full_db_ready()) else None
+    # Se lee la lista completa antes de escribir: leer y escribir a la vez con la misma conexión puede dar
+    # «database is locked» si otro hilo está escribiendo (modo WAL)
     for d in db.execute(
-            "SELECT DISTINCT lower(cpe_vendor) v, lower(cpe_product) p FROM devices WHERE cpe_vendor!='' AND cpe_product!=''"):
+            "SELECT DISTINCT lower(cpe_vendor) v, lower(cpe_product) p FROM devices WHERE cpe_vendor!='' AND cpe_product!=''"
+            ).fetchall():
         db.execute("INSERT OR IGNORE INTO products(part, vendor, product, last_sync) VALUES('*', ?, ?, ?)",
                    (d["v"], d["p"], ready))
     if ready:
@@ -308,6 +311,17 @@ def _sync_once(only_product_ids, msgs, errors):
                 db.execute("UPDATE products SET last_error=? WHERE id=?", (str(e)[:500], p["id"]))
                 db.commit()
                 errors.append(f"{p['vendor']}:{p['product']}: {e}")
+    # CVE que el NVD aún no ha analizado: datos de versiones publicados por el fabricante (CVE.org)
+    progress.update(phase="Consultando datos de los fabricantes para CVE sin analizar", done=0, total=0)
+    try:
+        from . import cna
+        changed = cna.refresh_candidates()
+        notify_cves |= changed
+        n_cand = db.execute("SELECT COUNT(DISTINCT cve_id) FROM cve_candidates").fetchone()[0]
+        if n_cand:
+            msgs.append(f"{n_cand} CVE sin analizar por el NVD revisadas con datos del fabricante")
+    except Exception as e:  # noqa: BLE001
+        errors.append(f"Datos del fabricante (CVE.org): {e}")
     progress.update(phase="Cruzando con el inventario", done=0, total=0)
     msgs.append(f"{matcher.recompute_all(notify_cves)} hallazgos nuevos")
     # Servidores: fin de soporte de cada sistema y boletines de Microsoft para Windows
@@ -350,6 +364,7 @@ def run_sync(only_product_ids=None, reason="programada"):
                 status = "ok" if not errors else "con errores"
                 summary = " · ".join(msgs + errors)
             except Exception as e:  # noqa: BLE001
+                db.rollback()
                 log.exception("Fallo en la sincronización")
                 status, summary = "error", f"Error: {e}" + (" (se reanudará en la próxima)" if full_mode() else "")
             db.execute("UPDATE sync_log SET finished=?, status=?, message=? WHERE id=?",
@@ -394,6 +409,25 @@ def scheduler_loop():
         except Exception:  # noqa: BLE001
             log.exception("Error en el planificador")
         time.sleep(600)
+
+
+def fetch_single(cve_id):
+    """Descarga ahora una CVE concreta del NVD (y los datos del fabricante si aún no está analizada)."""
+    from . import cna
+    data = _nvd_get(NVD_CVES, {"cveId": cve_id})
+    vulns = data.get("vulnerabilities", [])
+    if not vulns:
+        return False
+    store_cve(vulns[0]["cve"])
+    get_db().commit()
+    if not vulns[0]["cve"].get("configurations"):
+        cna.refresh_candidates(fetch=False)
+        try:
+            cna.fetch_record(cve_id, force=True)
+        except Exception as e:  # noqa: BLE001
+            log.warning("CVE.org %s: %s", cve_id, e)
+    matcher.recompute_all()
+    return True
 
 
 def search_cpe_local(query, limit=30):

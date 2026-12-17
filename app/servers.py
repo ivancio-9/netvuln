@@ -13,6 +13,7 @@ import json
 import logging
 import re
 import secrets
+import threading
 import xml.etree.ElementTree as ET
 from datetime import date, datetime, timedelta, timezone
 
@@ -142,7 +143,21 @@ def windows_missing(os_name, build):
     return out
 
 
+_recompute_lock = threading.RLock()
+
+
 def recompute_server(server_id, notify=True):
+    """Actualiza la tabla de CVEs abiertas del servidor (seguro frente a llamadas simultáneas)."""
+    db = get_db()
+    with _recompute_lock:
+        try:
+            return _recompute_server(server_id, notify)
+        except Exception:
+            db.rollback()
+            raise
+
+
+def _recompute_server(server_id, notify=True):
     """Actualiza la tabla de CVEs abiertas del servidor. Devuelve cuántas son nuevas."""
     db = get_db()
     s = db.execute("SELECT * FROM servers WHERE id=?", (server_id,)).fetchone()
@@ -169,7 +184,8 @@ def recompute_server(server_id, notify=True):
         e = existing.get(c)
         if e is None:
             db.execute("""INSERT INTO server_cves(server_id, cve_id, fix, src_severity, src_cvss, src_title, status,
-                          first_seen, last_seen, notified) VALUES(?,?,?,?,?,?,'abierta',?,?,?)""",
+                          first_seen, last_seen, notified) VALUES(?,?,?,?,?,?,'abierta',?,?,?)
+                          ON CONFLICT(server_id, cve_id) DO UPDATE SET fix=excluded.fix, last_seen=excluded.last_seen""",
                        (server_id, c, fix, sev, cvss, title, now, now, 0 if notify else 1))
             new += 1
         else:

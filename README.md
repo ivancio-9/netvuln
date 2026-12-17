@@ -14,6 +14,14 @@ Te dice qué equipo está afectado, con un botón para entrar a gestionarlo y ot
 - **Comprobación inmediata**: al añadir o editar un equipo se cruza al momento y te dice contra cuántas CVEs de ese
   producto se ha comprobado y cuántas afectan a tu versión. Si el producto CPE no tiene ninguna CVE, te avisa por si está mal escrito.
   El botón «Comprobar CVEs ahora» de cada equipo busca además publicaciones de las últimas horas en el NVD.
+- **CVE que el NVD aún no ha analizado**: el NVD tarda días o semanas en indicar productos y versiones afectadas.
+  Mientras tanto, NetVuln usa los datos que publica el propio fabricante en CVE.org (Cisco, Fortinet, Palo Alto…):
+  si la versión del equipo figura como afectada, la CVE aparece como abierta con la marca «Según el fabricante»; si
+  no hay datos de versiones, aparece en la pestaña **«Sin analizar»** del equipo (no se da por seguro). Cuando el NVD
+  la analiza, pasa sola a «Confirmada» o desaparece.
+- **Diagnóstico** (CVEs → Diagnóstico, o «¿Por qué?» en cada CVE de un equipo): explica paso a paso si una CVE
+  está en la base local, qué datos tiene, cómo se ha comparado la versión y el resultado (afectado, no afectado,
+  pendiente de análisis), con la traza en JSON. Permite descargar una CVE concreta del NVD al momento.
 - **Cruce de versiones**: compara tu versión con los rangos afectados
   (`7.2.0 ≤ v < 7.2.7`, versiones exactas, formatos tipo `15.2(4)M3` o `21.2R3-S2`…).
 - **KEV**: resalta las CVEs que CISA sabe que se están explotando.

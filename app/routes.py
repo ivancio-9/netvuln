@@ -13,7 +13,7 @@ from flask import (Blueprint, Response, abort, flash, g, jsonify, redirect, rend
                    session, url_for)
 from werkzeug.security import check_password_hash, generate_password_hash
 
-from . import matcher, notify, nvd, security, servers
+from . import cna, matcher, notify, nvd, security, servers
 from .db import get_db, get_setting, now_iso, set_setting
 from .presets import DEVICE_TYPES, PRESETS, TYPE_LABELS, guess
 
@@ -243,6 +243,11 @@ def _after_device_change(device_id):
     d = db.execute("SELECT * FROM devices WHERE id=?", (device_id,)).fetchone()
     if d is None:
         return
+    if d["cpe_vendor"] and d["cpe_product"]:
+        # CVE recientes que el NVD aún no ha analizado y mencionan este producto (datos del fabricante en 2º plano)
+        prod = [(d["cpe_vendor"].lower(), d["cpe_product"].lower())]
+        cna.refresh_candidates(prod, fetch=False)
+        threading.Thread(target=_fetch_cna_background, args=(prod, device_id), daemon=True).start()
     matcher.recompute_device(device_id)
     if not d["cpe_vendor"]:
         flash("Sin producto CPE no se puede comprobar contra las CVEs. Asígnalo con el buscador.", "warn")
@@ -271,10 +276,29 @@ def _after_device_change(device_id):
         flash(f"Hay {known} CVE de {cpe} en la base, pero falta la versión instalada para saber cuáles le afectan.", "warn")
         return
     n = db.execute("SELECT COUNT(*) FROM findings WHERE device_id=? AND status='abierta'", (device_id,)).fetchone()[0]
+    pend = db.execute("SELECT COUNT(*) FROM findings WHERE device_id=? AND status='pendiente'", (device_id,)).fetchone()[0]
+    if pend:
+        flash(f"Además, {pend} CVE recientes mencionan este producto pero el NVD aún no las ha analizado: "
+              "las verás en la pestaña «Sin analizar».", "warn")
     if n:
         flash(f"Comprobado contra {known} CVE de {cpe}: {n} afectan a la versión {d['version']}.", "warn")
     else:
         flash(f"Comprobado contra {known} CVE de {cpe}: ninguna afecta a la versión {d['version']}. ✅", "ok")
+
+
+def _fetch_cna_background(products, device_id):
+    import sqlite3
+    for attempt in range(3):
+        try:
+            cna.refresh_candidates(products, fetch=True)
+            matcher.recompute_device(device_id)
+            return
+        except sqlite3.OperationalError:
+            get_db().rollback()
+            time.sleep(1 + attempt)
+        except Exception:  # noqa: BLE001
+            get_db().rollback()
+            return
 
 
 def _progress_pct():
@@ -296,6 +320,7 @@ SELECT d.*, COALESCE(cl.name,'') client,
   SUM(CASE WHEN f.status='abierta' AND k.cve_id IS NOT NULL THEN 1 ELSE 0 END) kev,
   MAX(CASE WHEN f.status='abierta' THEN c.cvss END) max_cvss,
   SUM(CASE WHEN f.status='aceptada' THEN 1 ELSE 0 END) accepted,
+  SUM(CASE WHEN f.status='pendiente' THEN 1 ELSE 0 END) pending,
   p.last_sync product_sync, p.last_error product_error
 FROM devices d
 LEFT JOIN clients cl ON cl.id=d.client_id
@@ -733,6 +758,54 @@ def device_detail(device_id):
     counts = {r["status"]: r["n"] for r in db.execute(
         "SELECT status, COUNT(*) n FROM findings WHERE device_id=? GROUP BY status", (device_id,))}
     return render_template("device_detail.html", d=d, findings=findings, status=status, tab_counts=counts)
+
+
+@bp.route("/diagnostico", methods=["GET", "POST"])
+@login_required
+def diagnostic():
+    """Explica paso a paso por qué una CVE afecta o no a un dispositivo."""
+    import re as _re
+    db = get_db()
+    cve_id = (request.values.get("cve") or "").strip().upper()
+    device_id = request.values.get("dispositivo", type=int)
+    cond, args = scope()
+    devs = db.execute(f"""SELECT d.id, d.name, COALESCE(cl.name,'') client FROM devices d
+                          LEFT JOIN clients cl ON cl.id=d.client_id WHERE {cond}
+                          ORDER BY client COLLATE NOCASE, d.name COLLATE NOCASE""", args).fetchall()
+    trace, valid = None, bool(_re.match(r"^CVE-\d{4}-\d{4,7}$", cve_id))
+    if cve_id and not valid:
+        flash("El identificador debe tener el formato CVE-AAAA-NNNN.", "error")
+    if request.method == "POST" and valid:
+        action = request.form.get("action")
+        if action == "fetch_nvd":
+            if not can_edit():
+                abort(403)
+            try:
+                ok = nvd.fetch_single(cve_id)
+                flash("CVE descargada del NVD y equipos recalculados." if ok else
+                      "El NVD todavía no tiene publicada esa CVE.", "ok" if ok else "warn")
+            except Exception as e:  # noqa: BLE001
+                flash(f"No se pudo consultar el NVD: {e}", "error")
+        elif action == "recompute" and device_id:
+            device_or_404(device_id, edit=True)
+            matcher.recompute_device(device_id)
+            flash("Equipo recalculado.", "ok")
+        return redirect(url_for("main.diagnostic", cve=cve_id, dispositivo=device_id or ""))
+    if valid and device_id:
+        d = device_or_404(device_id)
+        rec, err = None, None
+        c = db.execute("SELECT configurations, vuln_status FROM cves WHERE id=?", (cve_id,)).fetchone()
+        if c is not None and (c["configurations"] in (None, "[]")):
+            try:
+                cna.fetch_record(cve_id)  # usa la caché si es reciente
+                rec = cna.record(cve_id)
+            except Exception as e:  # noqa: BLE001
+                err = str(e)
+                rec = cna.record(cve_id)
+        trace = matcher.explain(d, cve_id, cna_record=rec, cna_fetch_error=err)
+    return render_template("diagnostic.html", devices=devs, cve_id=cve_id, device_id=device_id, t=trace,
+                           trace_json=json.dumps(trace, ensure_ascii=False, indent=2, default=str) if trace else "",
+                           labels=matcher.CONFIDENCE_LABELS)
 
 
 @bp.route("/hallazgos/<int:finding_id>/estado", methods=["POST"])

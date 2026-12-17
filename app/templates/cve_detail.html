@@ -8,7 +8,8 @@
     <p class="sub">{{ sev(c.severity, c.cvss) }} {% if c.kev_added %}<span class="badge b-kev">Explotada activamente (CISA KEV)</span>{% endif %}
       · Publicada {{ c.published|date }} · Modificada {{ c.last_modified|date }} · {{ c.vuln_status }}</p>
   </div>
-  <div class="actions"><a class="btn" href="https://nvd.nist.gov/vuln/detail/{{ c.id }}" target="_blank" rel="noopener">Ver en NVD ↗</a></div>
+  <div class="actions"><a class="btn" href="{{ url_for('main.diagnostic', cve=c.id) }}">¿Por qué afecta (o no) a un equipo?</a>
+    <a class="btn" href="https://nvd.nist.gov/vuln/detail/{{ c.id }}" target="_blank" rel="noopener">Ver en NVD ↗</a></div>
 </div>
 <div class="cols">
   <div>
@@ -42,7 +43,8 @@
         <td>{{ d.client or '—' }}</td>
         <td><a href="{{ url_for('main.device_detail', device_id=d.id) }}"><b>{{ d.name }}</b></a><div class="small">{{ d.vendor }} {{ d.model }}</div></td>
         <td class="mono">{{ d.version }}</td>
-        <td><span class="badge {{ {'abierta':'b-HIGH','aceptada':'b-grey','resuelta':'b-ok'}[d.status] }}">{{ d.status }}</span>
+        <td><span class="badge {{ {'abierta':'b-HIGH','aceptada':'b-grey','resuelta':'b-ok','pendiente':'b-grey'}[d.status] }}">{{ 'sin analizar' if d.status=='pendiente' else d.status }}</span>
+          {% if d.confidence in ('fabricante', 'fabricante_probable') %}<span class="badge b-outline">{{ 'según el fabricante' if d.confidence=='fabricante' else 'probable' }}</span>{% endif %}
           {% if d.confidence=='revisar' %}<span class="badge b-warn">revisar</span>{% endif %}
           {% if d.note %}<div class="small">{{ d.note }}</div>{% endif %}</td>
         <td>{{ enter(d) }}</td>

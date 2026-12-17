@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+{% block title %}Diagnóstico de CVE{% endblock %}
+{% block content %}
+<div class="head"><div><h1>Diagnóstico de CVE</h1>
+<p class="sub">Explica paso a paso por qué una CVE afecta o no a un equipo: si está en la base local, qué datos de producto y
+  versiones tiene (NVD o fabricante) y cómo se ha comparado la versión.</p></div></div>
+
+<form method="get" class="card" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+  <input name="cve" value="{{ cve_id }}" placeholder="CVE-2026-131526" class="mono" required style="width:200px">
+  <select name="dispositivo" required>
+    <option value="">— Elige un dispositivo —</option>
+    {% for d in devices %}<option value="{{ d.id }}" {{ 'selected' if d.id==device_id }}>{{ d.client ~ ' · ' if d.client }}{{ d.name }}</option>{% endfor %}
+  </select>
+  <button class="btn primary">Diagnosticar</button>
+</form>
+
+{% if t %}
+{% set colors = {'VULNERABLE':'b-CRITICAL','NOT_AFFECTED':'b-ok','PENDING_ANALYSIS':'b-warn','NOT_IN_LOCAL_DATABASE':'b-grey','NOT_EVALUATED':'b-grey'} %}
+{% set names = {'VULNERABLE':'Afectado','NOT_AFFECTED':'No afectado','PENDING_ANALYSIS':'Pendiente de análisis','NOT_IN_LOCAL_DATABASE':'No está en la base local','NOT_EVALUATED':'No evaluable'} %}
+<div class="card">
+  <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+    <span class="badge {{ colors.get(t.result, 'b-grey') }}" style="font-size:14px;padding:4px 12px">{{ names.get(t.result, t.result) }}</span>
+    <b>{{ t.cve }}</b> en <b>{{ t.device }}</b> <span class="mono small">{{ t.vendor }}:{{ t.product }} · versión {{ t.version or '—' }}</span>
+  </div>
+  <p style="margin:12px 0 0">{{ t.reason }}</p>
+</div>
+
+<div class="tbl"><table>
+  <tr><th style="width:36px">#</th><th>Paso</th><th>Resultado</th></tr>
+  <tr><td>1</td><td>¿Está la CVE en la base local?</td>
+    <td>{% if t.cve_in_local_database %}Sí · estado en el NVD: <b>{{ t.vuln_status }}</b> · publicada {{ (t.published or '')[:10] }} · modificada {{ (t.last_modified or '')[:10] }}{% elif t.result == 'NOT_EVALUATED' %}—{% else %}<b>No</b>{% endif %}</td></tr>
+  <tr><td>2</td><td>¿Tiene el NVD datos de productos y versiones (configuraciones CPE)?</td>
+    <td>{% if t.has_cpe_configuration is none %}—{% elif t.has_cpe_configuration %}Sí ({{ t.nvd_products|length }} producto{{ 's' if t.nvd_products|length != 1 }}: <span class="mono small">{{ t.nvd_products[:6]|join(', ') }}{{ '…' if t.nvd_products|length > 6 }}</span>){% else %}<b>No</b>: el NVD aún no la ha analizado{% endif %}</td></tr>
+  {% if t.has_cpe_configuration %}
+  <tr><td>3</td><td>¿Incluye el producto del equipo ({{ t.vendor }}:{{ t.product }})?</td><td>{{ 'Sí' if t.product_match else 'No' }}</td></tr>
+  <tr><td>4</td><td>Comparación de la versión {{ t.version }}</td>
+    <td>{% for e in t.nvd_entries %}<div class="small"><span class="mono">{{ e.range }}</span> → {{ '✅ dentro' if e.version_match else '— fuera' }}{{ ' (condicionado al hardware)' if e.conditional }}</div>{% else %}—{% endfor %}
+      {% if t.hardware %}<div class="small">⚠ {{ t.hardware }}</div>{% endif %}</td></tr>
+  {% elif t.cna %}
+  <tr><td>3</td><td>¿Lo menciona la descripción o el fabricante?</td><td>{{ 'Sí' if t.product_match else 'No' }}</td></tr>
+  <tr><td>4</td><td>Datos del fabricante (CVE.org)</td>
+    <td>{% if t.cna.error %}No se pudieron descargar: {{ t.cna.error }}{% elif not t.cna.available %}No descargados todavía{% else %}
+      <div class="small">Productos que declara: {{ t.cna.products|join('; ') or 'ninguno' }}</div>{% endif %}
+      <div style="margin-top:4px">{{ t.cna.reason }}</div></td></tr>
+  {% endif %}
+  <tr><td>5</td><td>Hallazgo guardado para el equipo</td>
+    <td>{% if t.finding %}{{ 'Sin analizar' if t.finding.status=='pendiente' else t.finding.status|capitalize }} · {{ labels.get(t.finding.confidence, t.finding.confidence) }} · desde {{ (t.finding.first_seen or '')[:10] }}{% else %}Ninguno{% endif %}</td></tr>
+</table></div>
+
+<div class="actions" style="margin-top:14px">
+  {% if can_edit %}
+  <form method="post" class="inline"><input type="hidden" name="csrf" value="{{ csrf_token() }}">
+    <input type="hidden" name="cve" value="{{ cve_id }}"><input type="hidden" name="dispositivo" value="{{ device_id }}">
+    <button class="btn" name="action" value="fetch_nvd" title="Vuelve a descargar esta CVE del NVD y los datos del fabricante">Descargar del NVD ahora</button>
+    <button class="btn" name="action" value="recompute">Recalcular este equipo</button>
+  </form>
+  {% endif %}
+  <a class="btn" href="{{ url_for('main.device_detail', device_id=device_id) }}">Ver el equipo</a>
+  {% if t.cve_in_local_database %}<a class="btn" href="{{ url_for('main.cve_detail', cve_id=t.cve) }}">Ver la CVE</a>{% endif %}
+  <a class="btn" href="https://nvd.nist.gov/vuln/detail/{{ t.cve }}" target="_blank" rel="noopener">NVD ↗</a>
+  <a class="btn" href="https://www.cve.org/CVERecord?id={{ t.cve }}" target="_blank" rel="noopener">CVE.org ↗</a>
+</div>
+<details style="margin-top:14px"><summary>Traza técnica (JSON)</summary><pre class="mono cmd" data-select-all>{{ trace_json }}</pre></details>
+{% endif %}
+{% endblock %}
