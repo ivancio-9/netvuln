@@ -170,13 +170,18 @@ def _device_matches(device):
             result[r["id"]] = ("abierta", conf)
     # CVE aún sin analizar por el NVD que mencionan el producto: datos del fabricante
     for r in db.execute(
-            """SELECT k.cve_id, n.affected, n.cve_id fetched FROM cve_candidates k
-               LEFT JOIN cna_records n ON n.cve_id = k.cve_id WHERE k.vendor=? AND k.product=?""",
+            """SELECT k.cve_id, n.affected, n.cve_id fetched, c.description, c.description_en
+               FROM cve_candidates k LEFT JOIN cna_records n ON n.cve_id = k.cve_id
+               LEFT JOIN cves c ON c.id = k.cve_id WHERE k.vendor=? AND k.product=?""",
             (vendor, product)).fetchall():
         if r["cve_id"] in result:
             continue
         affected = json.loads(r["affected"] or "[]") if r["fetched"] else None
         res, _reason, _ = cna.evaluate(affected, vendor, product, device["version"])
+        mentions = cna.text_mentions(r["description"], vendor, product) or \
+            cna.text_mentions(r["description_en"], vendor, product)
+        if res == "unknown" and not mentions and affected is not None:
+            continue  # candidata sólo por ser del fabricante, y su registro no habla de este producto
         if res in CNA_RESULT:
             result[r["cve_id"]] = CNA_RESULT[res]
     return result
@@ -303,7 +308,8 @@ def explain(device, cve_id, cna_record=None, cna_fetch_error=None):
     # Sin análisis del NVD
     t["candidate"] = bool(db.execute("SELECT 1 FROM cve_candidates WHERE vendor=? AND product=? AND cve_id=?",
                                      (vendor, product, cve_id)).fetchone())
-    mentions = cna.text_mentions(c["description"], vendor, product)
+    mentions = cna.text_mentions(c["description"], vendor, product) or \
+        cna.text_mentions(c["description_en"], vendor, product)
     if cna_record is None and cna_fetch_error is None:
         cna_record = cna.record(cve_id)
     res, reason, detail = cna.evaluate(cna_record, vendor, product, device["version"])

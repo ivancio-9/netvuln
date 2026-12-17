@@ -145,20 +145,22 @@ def store_cve(cve):
         db.execute("UPDATE cves SET vuln_status='Rejected' WHERE id=?", (cve["id"],))
         db.execute("DELETE FROM cve_cpes WHERE cve_id=?", (cve["id"],))
         return
-    desc = next((d["value"] for d in cve.get("descriptions", []) if d.get("lang") == "es"), None) or \
-        next((d["value"] for d in cve.get("descriptions", []) if d.get("lang") == "en"), "")
+    desc_en = next((d["value"] for d in cve.get("descriptions", []) if d.get("lang") == "en"), "")
+    desc = next((d["value"] for d in cve.get("descriptions", []) if d.get("lang") == "es"), None) or desc_en
     score, sev, vector = _extract_metrics(cve)
     refs = [r.get("url") for r in cve.get("references", [])][:15]
     confs = _compact(cve.get("configurations", []))
     db.execute(
-        """INSERT INTO cves(id, published, last_modified, vuln_status, description, cvss, severity, vector, refs, configurations)
-           VALUES(?,?,?,?,?,?,?,?,?,?)
+        """INSERT INTO cves(id, published, last_modified, vuln_status, description, cvss, severity, vector, refs,
+                            configurations, description_en, source)
+           VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
            ON CONFLICT(id) DO UPDATE SET published=excluded.published, last_modified=excluded.last_modified,
              vuln_status=excluded.vuln_status, description=excluded.description, cvss=excluded.cvss,
              severity=excluded.severity, vector=excluded.vector, refs=excluded.refs,
-             configurations=excluded.configurations""",
+             configurations=excluded.configurations, description_en=excluded.description_en, source=excluded.source""",
         (cve["id"], cve.get("published"), cve.get("lastModified"), cve.get("vulnStatus"), desc,
-         score, (sev or "").upper() or None, vector, json.dumps(refs), json.dumps(confs, separators=(",", ":"))),
+         score, (sev or "").upper() or None, vector, json.dumps(refs), json.dumps(confs, separators=(",", ":")),
+         desc_en if desc_en != desc else None, (cve.get("sourceIdentifier") or "")[:100]),
     )
     index_cpes(db, cve["id"], confs)
 
@@ -207,7 +209,9 @@ def incremental_update():
     """Descarga las CVEs creadas o modificadas desde la última actualización (tramos de 119 días)."""
     since = get_setting("cve_db_updated")
     now = datetime.now(timezone.utc)
-    cur = _parse(since) - timedelta(minutes=30) if since else now - timedelta(days=1)
+    # Solape de 2 días: el NVD a veces publica registros con una fecha de modificación anterior al momento en
+    # que aparecen en su API; con un solape corto se perderían para siempre.
+    cur = _parse(since) - timedelta(days=2) if since else now - timedelta(days=2)
     touched = set()
     while cur < now:
         end = min(cur + timedelta(days=119), now)

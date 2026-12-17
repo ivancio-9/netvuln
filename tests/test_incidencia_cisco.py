@@ -233,6 +233,33 @@ def run():
     assert sent and "CVE-2026-131800" in sent[0][2] and "Según el fabricante" in sent[0][2], sent
     print("aviso de CVE nueva con datos del fabricante OK")
 
+    # ---- CVE con descripción traducida (sin el nombre del producto) publicada por Cisco
+    tr = unanalyzed("CVE-2026-131900", "A vulnerability in Cisco Secure Firewall ASA and FTD web services.", 7.5, "HIGH")
+    tr["cve"]["descriptions"] = [{"lang": "es", "value": "Una vulnerabilidad en los servicios web del cortafuegos de Cisco."},
+                                 {"lang": "en", "value": "A vulnerability in the web services of the Cisco firewall."}]
+    tr["cve"]["sourceIdentifier"] = "psirt@cisco.com"
+    otra = unanalyzed("CVE-2026-131901", "Una vulnerabilidad en Cisco Webex.", 6.5)
+    otra["cve"]["sourceIdentifier"] = "psirt@cisco.com"
+    CNA["CVE-2026-131900"] = [{"vendor": "Cisco", "product": "Cisco Adaptive Security Appliance (ASA) Software",
+                               "defaultStatus": "unknown", "versions": [{"version": "9.22.1.48", "status": "affected"}]}]
+    CNA["CVE-2026-131901"] = [{"vendor": "Cisco", "product": "Cisco Webex Meetings", "defaultStatus": "unknown",
+                               "versions": [{"version": "45.1", "status": "affected"}]}]
+    fake_nvd.INCREMENTAL[:] = [tr, otra]
+    nvd.run_sync(reason="test traducida")
+    f = findings("IKU-FTD01")
+    assert f["CVE-2026-131900"] == ("abierta", "fabricante"), f
+    assert "CVE-2026-131901" not in f, "una CVE de Webex no debe aparecer ni como «sin analizar»"
+    print("CVE con descripción traducida, detectada por ser de Cisco OK")
+
+    # ---- el solape de la actualización incremental es de 2 días
+    from datetime import datetime, timedelta, timezone
+    fake_nvd.CALLS.clear()
+    nvd.run_sync(reason="test solape")
+    start = [c for c in fake_nvd.CALLS if "lastModStartDate" in c][0]["lastModStartDate"]
+    gap = datetime.now(timezone.utc) - datetime.strptime(start[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
+    assert gap > timedelta(days=1, hours=23), gap
+    print("solape de 2 días en la actualización incremental OK")
+
     # ---- Excel
     import io
     from openpyxl import load_workbook

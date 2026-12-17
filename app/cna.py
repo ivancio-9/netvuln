@@ -61,6 +61,12 @@ PRODUCT_ALIASES = {
     ("openwrt", "openwrt"): ["openwrt"],
     ("synology", "diskstation_manager"): ["diskstation manager"],
 }
+# Quién publica las CVE de cada fabricante en el NVD (sourceIdentifier)
+VENDOR_SOURCES = {
+    "cisco": ["psirt@cisco.com"], "fortinet": ["psirt@fortinet.com"], "paloaltonetworks": ["psirt@paloaltonetworks.com"],
+    "juniper": ["sirt@juniper.net"], "sonicwall": ["psirt@sonicwall.com"], "arubanetworks": ["security-alert@hpe.com"],
+    "sophos": ["security-alert@sophos.com"], "watchguard": ["psirt@watchguard.com"], "synology": ["security@synology.com"],
+}
 VENDOR_ALIASES = {
     "paloaltonetworks": ["palo alto"],
     "arubanetworks": ["aruba", "hewlett packard enterprise", "hpe"],
@@ -105,13 +111,18 @@ def refresh_candidates(products=None, fetch=True):
                WHERE cpe_vendor!='' AND cpe_product!=''""")]
     since = (datetime.now(timezone.utc) - timedelta(days=CANDIDATE_DAYS)).strftime("%Y-%m-%d")
     unanalyzed = db.execute(
-        f"""SELECT id, description FROM cves
+        f"""SELECT id, description, description_en, source, published FROM cves
             WHERE (configurations IS NULL OR configurations='[]' OR vuln_status IN ({','.join('?' * len(UNANALYZED))}))
               AND (vuln_status IS NULL OR vuln_status != 'Rejected') AND published >= ?""",
         list(UNANALYZED) + [since]).fetchall()
+    recent = (datetime.now(timezone.utc) - timedelta(days=365)).strftime("%Y-%m-%d")
     changed = set()
     for vendor, product in products:
-        found = {r["id"] for r in unanalyzed if text_mentions(r["description"], vendor, product)}
+        sources = VENDOR_SOURCES.get(vendor, [])
+        found = {r["id"] for r in unanalyzed
+                 if text_mentions(r["description"], vendor, product)
+                 or text_mentions(r["description_en"], vendor, product)
+                 or (sources and (r["source"] or "").lower() in sources and (r["published"] or "") >= recent)}
         old = {r[0] for r in db.execute("SELECT cve_id FROM cve_candidates WHERE vendor=? AND product=?", (vendor, product))}
         for cid in old - found:
             db.execute("DELETE FROM cve_candidates WHERE vendor=? AND product=? AND cve_id=?", (vendor, product, cid))

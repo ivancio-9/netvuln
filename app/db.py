@@ -268,6 +268,19 @@ def init_db():
     if scols and "baseline" not in scols:
         conn.execute("ALTER TABLE servers ADD COLUMN baseline INTEGER NOT NULL DEFAULT 0")
         conn.commit()
+    # Migración: descripción en inglés y origen de cada CVE (para encontrar CVE sin analizar aunque la
+    # descripción esté traducida). Se vuelven a descargar los últimos 120 días para rellenarlas y recuperar
+    # CVE que una actualización incremental pudiera haber perdido.
+    ccols = {r["name"] for r in conn.execute("PRAGMA table_info(cves)")}
+    if "description_en" not in ccols:
+        conn.execute("ALTER TABLE cves ADD COLUMN description_en TEXT")
+        conn.execute("ALTER TABLE cves ADD COLUMN source TEXT")
+        row = conn.execute("SELECT value FROM settings WHERE key='cve_db_updated'").fetchone()
+        if row and row["value"]:
+            from datetime import timedelta as _td
+            back = (datetime.now(timezone.utc) - _td(days=120)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            conn.execute("UPDATE settings SET value=? WHERE key='cve_db_updated'", (min(row["value"], back),))
+        conn.commit()
     # Migración: columna de destinatarios por cliente
     cols = {r["name"] for r in conn.execute("PRAGMA table_info(clients)")}
     if "emails" not in cols:
